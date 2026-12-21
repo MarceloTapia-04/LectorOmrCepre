@@ -4,8 +4,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OMR - CEPRE UNU | Revisión de Examenes </title>
+  <title>Lector OMR · CEPRE UNU</title>
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/admin.css">
 </head>
 
 <body>
@@ -13,24 +14,179 @@
     <div><span class="eyebrow">Procesamiento local</span>
       <h1>Lector OMR - CEPRE UNU</h1>
     </div>
-    <p>140 preguntas · A-E · revisión hoja por hoja</p>
+    <div id="account" hidden>
+      <p id="identity"></p>
+      <button class="secondary" id="logout">Cerrar sesión</button>
+    </div>
   </header>
   <main>
-    <section id="start" class="card start">
+    <form class="card access" id="login" hidden>
+      <div class="bubbles" aria-hidden="true"><span>A</span><span>B</span><span>C</span><span>D</span><span>E</span></div>
+      <h2>Iniciar sesión</h2>
+      <label>Usuario o DNI
+        <input name="dni" autocomplete="username" autocapitalize="none" pattern="admin|[0-9]{8}"
+          maxlength="8" placeholder="Usuario o DNI de 8 dígitos" required>
+      </label>
+      <label>Contraseña
+        <input name="password" autocomplete="current-password" type="password" maxlength="256" required>
+      </label>
+      <button>Ingresar</button>
+      <div id="login-error" role="alert"></div>
+    </form>
+    <section id="admin" hidden>
+      <nav aria-label="Administración">
+        <strong>Administración</strong>
+        <button data-page="overview" aria-current="page">Resumen</button>
+        <button data-page="teachers">Docentes</button>
+        <button data-page="students">Estudiantes</button>
+        <button data-page="exams">Tipos de examen</button>
+        <button data-page="evaluations">Evaluaciones</button>
+        <button data-page="reports">Reportes</button>
+      </nav>
+      <div class="admin-content">
+        <div class="admin-heading">
+          <h2 id="admin-title">Resumen</h2>
+          <button id="refresh-admin" class="secondary">Actualizar</button>
+        </div>
+        <p id="admin-notice" role="status"></p>
+        <section class="admin-page" id="evaluations" hidden>
+          <article class="card flow">
+            <div class="admin-heading"><h3>Simulacros</h3><button id="new-eval" class="secondary">Nueva evaluación</button></div>
+            <form id="eval-form" hidden>
+              <label>Nombre<input name="title" required maxlength="120" placeholder="Simulacro de ingreso"></label>
+              <label>Fecha<input name="exam_date" type="date" required></label>
+              <button>Crear evaluación</button>
+            </form>
+            <div class="flow-row"><label>Evaluación<select id="eval-select"></select></label>
+            <button id="eval-close" class="secondary">Cerrar evaluación</button></div>
+            <div id="eval-status" role="status"></div>
+          </article>
+          <article id="assignment-panel" class="card flow" hidden>
+            <div>
+              <h3>Asignar estudiantes a un docente</h3>
+              <p>El área de examen se obtiene de la carrera que el estudiante eligió al inscribirse.</p>
+            </div>
+            <form id="assign-form">
+              <div class="assign-filters">
+                <label>Buscar estudiante<input id="assign-search" type="search" placeholder="Nombre o DNI"></label>
+                <label>Área de examen<select id="assign-area"></select></label>
+                <label>Carrera profesional<select id="assign-career"></select></label>
+              </div>
+              <div id="assign-candidates" class="admin-table"></div>
+              <p id="assign-pending" hidden></p>
+              <div class="assign-actions">
+                <label>Docente responsable<select id="assign-teacher" required></select></label>
+                <button type="submit" id="assign-submit" disabled>Asignar al docente</button>
+                <button type="button" class="secondary" id="assign-clear" hidden>Limpiar selección</button>
+                <span id="assign-selection" role="status"></span>
+              </div>
+              <p id="assign-status" role="status"></p>
+            </form>
+            <h3 id="assignment-heading">Estudiantes asignados</h3>
+            <div class="admin-table" id="assignment-table"></div>
+          </article>
+          <article id="eval-config" class="card flow" hidden>
+            <h3>Claves del simulacro</h3>
+            <p>Prepare las respuestas en «Tipos de examen» y publique aquí la clave que usará cada área. Los lotes previos conservan su versión. Si indica temas, sus cantidades deben sumar las respuestas configuradas.</p>
+            <div id="publications" class="admin-table"></div>
+          </article>
+          <article id="eval-results" class="card flow">
+            <h3>Revisión y resultados</h3>
+            <div class="flow-row"><label>Docente<select id="filter-owner"></select></label>
+              <label>Tipo<select id="filter-kind"></select></label>
+              <label>Estado<select id="filter-state"><option value="">Todos</option><option value="1">Aprobadas</option><option value="0">Por revisar</option></select></label>
+            </div>
+            <div class="admin-heading"><strong id="eval-total"></strong><button id="result-export" class="secondary">Exportar aprobadas</button></div>
+            <div class="admin-table" id="review-table"></div>
+          </article>
+        </section>
+        <section id="overview" class="admin-page">
+          <div id="metrics"></div>
+          <div class="admin-columns">
+            <article class="card">
+              <h3>Claves por tipo de examen</h3>
+              <p>Respuestas configuradas de 140</p>
+              <div id="key-bars"></div>
+            </article>
+            <article class="card">
+              <h3>Revisión de hojas</h3>
+              <p>Lotes desde el inicio del servidor</p>
+              <div id="review-chart"></div>
+            </article>
+          </div>
+          <article class="card">
+            <div class="admin-heading"><h3>Actividad docente</h3>
+              <button class="secondary" data-page="teachers">Ver docentes</button></div>
+            <div id="activity-table" class="admin-table"></div>
+          </article>
+        </section>
+        <section class="admin-page" id="teachers" hidden>
+          <div class="admin-heading">
+            <input type="search" id="staff-search" aria-label="Buscar docente" placeholder="Buscar por DNI o nombre">
+            <button id="new-teacher">Nuevo docente</button>
+          </div>
+          <div class="admin-table card" id="teacher-table"></div>
+        </section>
+        <section class="admin-page" id="students" hidden>
+          <div class="admin-heading">
+            <input type="search" id="roster-search" aria-label="Buscar estudiante" placeholder="Buscar por DNI, nombre, carrera o área">
+            <button id="btn-manage-students">Editar padrón</button>
+          </div>
+          <div id="roster-status" role="status"></div>
+          <div class="admin-table card" id="roster-table"></div>
+        </section>
+        <section class="admin-page admin-columns" id="exams" hidden>
+          <article class="card"><h3>Catálogo de exámenes</h3><div id="exam-list"></div></article>
+          <article class="card admin-form">
+            <label>Tipo de examen<select id="admin-type" disabled></select></label>
+            <label>Nombre del examen<input id="exam-name" maxlength="120" required></label>
+            <button id="save-name" class="secondary" disabled>Guardar nombre</button>
+            <label id="draft-choice" hidden>Borrador inicial<select id="draft-select"></select></label>
+            <div id="admin-status" role="status"></div>
+            <button id="btn-open-answer-key" disabled>Configurar clave de respuestas</button>
+          </article>
+        </section>
+        <section class="admin-page" id="reports" hidden>
+          <article class="card">
+            <div class="admin-heading"><h3>Reporte de administración</h3>
+              <a class="download-admin" href="/api/admin/report.xlsx">Descargar Excel</a></div>
+            <p>Incluye docentes, estudiantes activos, tipos de examen y lotes guardados.</p>
+          </article>
+          <article class="card">
+            <h3>Resultados por tipo de examen</h3>
+            <p>La nota media incluye únicamente las hojas aprobadas de los lotes guardados.</p>
+            <div id="report-table" class="admin-table"></div>
+          </article>
+        </section>
+      </div>
+      <dialog id="teacher-dialog" aria-labelledby="teacher-heading">
+        <form id="teacher-form" class="admin-form">
+          <h3 id="teacher-heading">Nuevo docente</h3>
+          <label>Apellidos y nombres<input name="name" maxlength="160" required></label>
+          <label>DNI<input name="dni" inputmode="numeric" maxlength="8" pattern="[0-9]{8}" required></label>
+          <label>Contraseña<input name="password" autocomplete="new-password" type="password" minlength="6" maxlength="256"></label>
+          <label class="check-active"><input type="checkbox" name="active" checked> Cuenta activa</label>
+          <p id="teacher-error" role="alert"></p>
+          <div class="admin-heading"><button type="button" id="cancel-teacher" class="secondary">Cancelar</button>
+            <button type="submit">Guardar docente</button></div>
+        </form>
+      </dialog>
+    </section>
+    <section id="start" class="card start" hidden>
       <div class="start-header-row">
         <div>
           <span class="eyebrow">Paso 1</span>
           <h2>Cargar lote</h2>
         </div>
-        <button id="btn-open-answer-key" class="secondary answer-key-btn" type="button">
-          🔑 Configurar Clave de Respuestas
-        </button>
       </div>
+      <label class="flow">Evaluación<select id="teacher-eval"></select></label>
+      <label for="exam-type">Tipo de examen del lote</label>
+      <select id="exam-type" disabled></select>
       <div id="start-key-banner" class="key-status-banner">
         <span class="key-status-dot"></span>
         <span id="start-key-status-text">Comprobando clave oficial...</span>
       </div>
-      <p>Seleccione hasta 500+ hojas en PDFs. Los exámenes se procesan en paralelo por lotes de alta velocidad. Use la
+      <p>Seleccione archivos PDF, JPG o PNG hasta completar 2 000 hojas. Cada página del PDF se revisa por separado. Use la
         <a href="/ficha-omr.pdf" download="ficha-oficial-140-preguntas.pdf">ficha oficial de 140 preguntas</a> (A4 horizontal) para que la cuadrícula
         coincida sin calibrar.</p>
       <label class="dropzone" for="files"><strong>Elegir archivos</strong><span>Las imágenes se procesan localmente en
@@ -46,18 +202,19 @@
         </div>
         <p id="start-progress-subtext" class="progress-bar-subtext">Preparando lote inicial...</p>
       </div>
+      <div id="previous-batches" class="flow"></div>
       <p id="upload-status" class="status" aria-live="polite"></p>
     </section>
 
     <section id="workspace" hidden>
       <aside class="queue card">
         <div class="queue-title">
-          <div><span class="eyebrow">Lote activo</span>
+          <div><span class="eyebrow" id="active-type">Lote activo</span>
             <h2>Hojas</h2>
           </div>
           <div class="queue-top-actions">
-            <button id="btn-workspace-key" class="secondary key-chip-btn" type="button"
-              title="Ver o modificar clave de respuestas">🔑 Clave</button>
+            <button id="back-batches" class="secondary">Mis lotes</button>
+            <button id="sheet-history" class="secondary">Historial</button>
             <button id="export" class="secondary" disabled title="Exportar resumen general a Excel">📊 Resumen</button>
             <button id="export-detailed" class="secondary" disabled
               title="Exportar Excel detallado con todas las respuestas marcadas (P1 a P140)">📋 Respuestas
@@ -159,7 +316,7 @@
                   <!-- Opciones cargadas dinámicamente -->
                 </div>
                 <div class="student-dropdown-footer">
-                  <span>💡 Busca por DNI/código o nombres. Puedes escribir un alumno nuevo y pulsar Enter.</span>
+                  <span>Busque por DNI, código o nombre y elija un alumno del padrón.</span>
                 </div>
               </div>
             </div>
@@ -167,10 +324,6 @@
             <div class="student-status-badge-wrap">
               <span id="student-status-tag" class="student-tag tag-unassigned">Sin asignar</span>
             </div>
-          </div>
-          <div class="student-bar-actions">
-            <button id="btn-manage-students" class="secondary student-manage-btn" type="button"
-              title="Ver o editar padrón de estudiantes">📋 Gestionar alumnos</button>
           </div>
         </div>
 
@@ -256,32 +409,44 @@
     </div>
 
     <!-- Modal Flotante de Gestión de Padrón de Alumnos -->
+    <dialog id="career-dialog" class="card" aria-labelledby="career-heading">
+      <form id="career-form">
+        <h2 id="career-heading">Carrera profesional del estudiante</h2>
+        <p id="career-student"></p>
+        <label>Carrera elegida al inscribirse<select name="career" required></select></label>
+        <p id="career-area" aria-live="polite"></p>
+        <p id="career-error" role="alert"></p>
+        <div class="modal-actions">
+          <button id="cancel-career" type="button" class="secondary">Cancelar</button>
+          <button type="submit">Guardar carrera</button>
+        </div>
+      </form>
+    </dialog>
+
     <div id="modal-students" class="modal-backdrop" hidden>
       <div class="modal-card modal-card-narrow" role="dialog" aria-modal="true" aria-labelledby="modal-students-title">
         <div class="modal-header">
           <div>
             <span class="eyebrow">Padrón de estudiantes</span>
             <h2 id="modal-students-title">Gestionar lista de alumnos</h2>
-            <p class="modal-subtitle">Escriba o pegue la lista (un alumno por línea: CÓDIGO - APELLIDOS Y NOMBRES o
-              separados por coma).</p>
+            <p class="modal-subtitle">Pegue el DNI de ocho dígitos, el nombre y la carrera desde Excel o separe los campos con punto y coma.</p>
           </div>
           <button id="modal-students-close" class="icon-button" type="button" aria-label="Cerrar modal">&times;</button>
         </div>
 
         <div class="modal-body">
           <div class="students-editor-wrap">
-            <label for="students-textarea" class="eyebrow" style="margin-bottom:6px;">Lista de alumnos (guardado en
-              data/alumnos.txt)</label>
+            <label for="students-textarea" class="eyebrow" style="margin-bottom:6px;">DNI / Apellidos y nombres / Carrera</label>
             <textarea id="students-textarea" class="students-textarea" rows="14"
-              placeholder="70123451 - AGUILAR PAREDES, MARCO ANTONIO&#10;70123452 - ALVAREZ CORDOVA, SOFIA VALENTINA&#10;..."></textarea>
-            <span class="hint-small">Formato admitido: <code>70123456 - APELLIDO NOMBRE</code> o
-              <code>70123456, APELLIDO NOMBRE</code></span>
+              placeholder="01234567;PÉREZ, ANA;Agronomía&#10;01234568;ROJAS, MARCO;Ingeniería Civil"></textarea>
+            <details><summary>Consultar carreras y tipos de examen</summary><ul id="career-directory"></ul></details>
+            <p>Al guardar, los alumnos omitidos quedarán inactivos.</p>
           </div>
         </div>
 
         <div class="modal-footer">
           <div class="modal-footer-info">
-            <span id="students-save-status"></span>
+            <span id="students-save-status" role="alert"></span>
           </div>
           <div class="modal-actions">
             <button id="modal-students-cancel" type="button" class="secondary">Cerrar</button>
@@ -298,8 +463,7 @@
           <div>
             <span class="eyebrow">Pauta de Calificación</span>
             <h2 id="modal-key-title">Clave oficial de respuestas</h2>
-            <p class="modal-subtitle">Configure la alternativa correcta (A-E) para cada una de las 140 preguntas del
-              examen.</p>
+            <p class="modal-subtitle">Puede guardar la clave con preguntas pendientes. Al calificar, sólo se cuentan las preguntas con una respuesta configurada.</p>
           </div>
           <button id="modal-key-close" class="icon-button" type="button" aria-label="Cerrar modal">&times;</button>
         </div>
@@ -351,8 +515,7 @@
 
         <div class="modal-footer">
           <div class="modal-footer-info">
-            <span>Al pulsar <strong>Guardar clave</strong>, los exámenes se pondrán en <strong>revisión</strong> y se
-              recalcularán las notas.</span>
+            <span>La clave se aplicará a los nuevos lotes de este tipo.</span>
           </div>
           <div class="modal-actions">
             <button id="modal-key-cancel" type="button" class="secondary">Cancelar</button>
@@ -363,6 +526,12 @@
     </div>
   </main>
   <script src="/app.js"></script>
+  <script src="/admin.js"></script>
+  <dialog id="history-dialog" class="flow">
+    <form method="dialog" class="admin-heading"><h3>Historial de la hoja</h3><button>Cerrar</button></form>
+    <div id="history-list" class="admin-table"></div>
+  </dialog>
+  <script src="/workflow.js"></script>
 </body>
 
 </html>

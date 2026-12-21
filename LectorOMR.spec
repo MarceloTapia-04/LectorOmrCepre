@@ -21,7 +21,6 @@ datas += [
     ("app/main.py",  "app"),
     ("app/grid.py",  "app"),
     ("app/ficha.py", "app"),
-    ("data",         "data"),          # carpeta vacía inicial (uploads/processed)
 ]
 
 # ── Imports ocultos necesarios ─────────────────────────────────────────────
@@ -73,7 +72,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "scipy", "pandas", "IPython"],
+    excludes=["sqlite3", "_sqlite3", "tkinter", "matplotlib", "scipy", "pandas", "IPython"],
     noarchive=False,
 )
 

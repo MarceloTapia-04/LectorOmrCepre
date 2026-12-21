@@ -36,145 +36,95 @@ function calibratedPoint(question, option) {
 function message(target, text) { $(target).textContent = text; }
 async function request(url, options = {}) {
   const response = await fetch(url, options);
-  if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.detail || 'No se pudo completar la operación.'); }
+  if (response.status === 401 && url !== '/api/login' && url !== '/api/session') {
+    location.reload();
+    throw new Error('La sesión ha caducado.');
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    if (Array.isArray(body.detail)) body.detail = 'Revise los campos indicados: ' +
+      body.detail.map(field => field.loc.slice(1).join(' ')).join(', ');
+    const error = new Error(body.detail || 'No se pudo completar la operación.');
+    error.status = response.status;
+    throw error;
+  }
   return response.headers.get('content-type')?.includes('application/json') ? response.json() : response;
 }
 
-const UPLOAD_CHUNK_SIZE = 30; // 30 archivos por paquete para fluidez y cero timeouts
+const UPLOAD_CHUNK_SIZE = 30;
 
-async function uploadFilesPipeline(fileList, isAddToBatch = false) {
-  const allFiles = Array.from(fileList);
-  const totalFiles = allFiles.length;
-  if (totalFiles === 0) return;
-
-  const chunks = [];
-  for (let i = 0; i < totalFiles; i += UPLOAD_CHUNK_SIZE) {
-    chunks.push(allFiles.slice(i, i + UPLOAD_CHUNK_SIZE));
-  }
-  const totalChunks = chunks.length;
-
-  const startProgress = $('#start-progress');
-  const startProgressFill = $('#start-progress-fill');
-  const startProgressPct = $('#start-progress-pct');
-  const startProgressSub = $('#start-progress-subtext');
-
-  const wsProgress = $('#workspace-upload-progress');
-  const wsProgressFill = $('#workspace-progress-fill');
-  const wsProgressPct = $('#workspace-progress-pct');
-  const wsProgressSub = $('#workspace-progress-subtext');
-
-  function updateProgressUI(doneFiles, total) {
-    const pct = Math.min(100, Math.round((doneFiles / total) * 100));
-    if (!isAddToBatch && $('#start') && !$('#start').hidden) {
-      if (startProgress) {
-        startProgress.hidden = false;
-        if (startProgressFill) startProgressFill.style.width = `${pct}%`;
-        if (startProgressPct) startProgressPct.textContent = `${pct}%`;
-        if (startProgressSub) startProgressSub.textContent = `Procesados ${doneFiles} de ${total} exámenes...`;
+async function uploadFilesPipeline(fileList) {
+  const files = Array.from(fileList);
+  if (!files.length) return;
+  const initialCount = state.batch?.sheets.length || 0;
+  let completed = 0;
+  $('#upload').disabled = true;
+  $('#files').disabled = true;
+  $('#teacher-eval').disabled = true;
+  $('#previous-batches').inert = true;
+  teacherType.disabled = true;
+  $('#btn-upload-more').disabled = true;
+  try {
+    while (completed < files.length) {
+      const chunk = files.slice(completed, completed + UPLOAD_CHUNK_SIZE);
+      const progress = state.batch ? '#workspace-progress' : '#start-progress';
+      const percent = Math.round(completed * 100 / files.length);
+      $(state.batch ? '#workspace-upload-progress' : '#start-progress').hidden = false;
+      $(progress + '-fill').style.width = percent + '%';
+      message(progress + '-pct', percent + '%');
+      message(progress + '-subtext', 'Procesando archivos ' + (completed + 1) + ' a ' +
+        (completed + chunk.length) + ' de ' + files.length);
+      const form = new FormData();
+      for (const file of chunk) form.append('files', file);
+      const first = !state.batch;
+      if (first) {
+        form.append('exam_type', teacherType.value);
+        form.append('evaluation', $('#teacher-eval').value);
       }
-    }
-    if (wsProgress) {
-      wsProgress.hidden = false;
-      if (wsProgressFill) wsProgressFill.style.width = `${pct}%`;
-      if (wsProgressPct) wsProgressPct.textContent = `${pct}%`;
-      if (wsProgressSub) wsProgressSub.textContent = `Procesados ${doneFiles} de ${total} exámenes...`;
-    }
-  }
-
-  let processedCount = 0;
-
-  if (!isAddToBatch) {
-    $('#upload').disabled = true;
-    updateProgressUI(0, totalFiles);
-
-    const firstChunk = chunks[0];
-    const formData = new FormData();
-    for (const f of firstChunk) formData.append('files', f);
-
-    message('#upload-status', `Iniciando lote con primeros ${firstChunk.length} exámenes...`);
-    const batch = await request('/api/batches', { method: 'POST', body: formData });
-    state.batch = batch;
-    processedCount += firstChunk.length;
-    updateProgressUI(processedCount, totalFiles);
-
-    $('#start').hidden = true;
-    $('#workspace').hidden = false;
-    renderBatch();
-    if (batch.sheets.length > 0) {
-      await openSheet(batch.sheets[0].id);
-    }
-
-    for (let c = 1; c < totalChunks; c++) {
-      const chunk = chunks[c];
-      const chunkData = new FormData();
-      for (const f of chunk) chunkData.append('files', f);
-
-      message('#viewer-status', `Procesando exámenes: paquete ${c + 1} de ${totalChunks} (${processedCount}/${totalFiles})...`);
-      const result = await request(`/api/batches/${state.batch.id}/sheets`, {
-        method: 'POST',
-        body: chunkData,
-      });
-      state.batch.sheets = result.sheets;
-      processedCount += chunk.length;
-      updateProgressUI(processedCount, totalFiles);
+      const url = first ? '/api/batches' : '/api/batches/' + state.batch.id + '/sheets';
+      const batch = await request(url, { method: 'POST', body: form });
+      completed += chunk.length;
+      await activateBatch(batch);
+      $('#start').hidden = true;
+      $('#workspace').hidden = false;
       renderBatch();
+      if (first) await openSheet(batch.sheets[0].id);
     }
-
-    message('#viewer-status', `✅ ¡Lote completado! ${state.batch.sheets.length} exámenes cargados con éxito.`);
-    setTimeout(() => {
-      if (wsProgress) wsProgress.hidden = true;
-      if (startProgress) startProgress.hidden = true;
-    }, 3500);
-  } else {
-    const btnUploadMore = $('#btn-upload-more');
-    if (btnUploadMore) {
-      btnUploadMore.disabled = true;
-      btnUploadMore.textContent = 'Subiendo exámenes...';
-    }
-    updateProgressUI(0, totalFiles);
-
-    const initialCount = state.batch.sheets.length;
-    for (let c = 0; c < totalChunks; c++) {
-      const chunk = chunks[c];
-      const chunkData = new FormData();
-      for (const f of chunk) chunkData.append('files', f);
-
-      message('#viewer-status', `Añadiendo exámenes: paquete ${c + 1} de ${totalChunks} (${processedCount}/${totalFiles})...`);
-      const result = await request(`/api/batches/${state.batch.id}/sheets`, {
-        method: 'POST',
-        body: chunkData,
-      });
-      state.batch.sheets = result.sheets;
-      processedCount += chunk.length;
-      updateProgressUI(processedCount, totalFiles);
-      renderBatch();
-    }
-
-    if (btnUploadMore) {
-      btnUploadMore.disabled = false;
-      btnUploadMore.textContent = '➕ Subir más exámenes';
-    }
-    const addedTotal = state.batch.sheets.length - initialCount;
-    message('#viewer-status', `✅ Se agregaron ${addedTotal} exámenes. Total en el lote: ${state.batch.sheets.length}.`);
-    setTimeout(() => {
-      if (wsProgress) wsProgress.hidden = true;
-    }, 3500);
+    const total = state.batch.sheets.length;
+    message('#viewer-status', (total - initialCount) + ' hojas cargadas. Total del lote: ' + total + '.');
+  } catch (error) {
+    if (!state.batch) throw error;
+    const count = state.batch.sheets.length;
+    const detail = error.message + ' El lote conserva ' + count + (count === 1 ? ' hoja. ' : ' hojas. ') +
+      (completed < files.length ? 'Corrija el archivo y vuelva a cargar desde «' + files[completed].name + '».' : '');
+    message('#viewer-status', detail);
+    alert(detail);
+  } finally {
+    $('#start-progress').hidden = true;
+    $('#workspace-upload-progress').hidden = true;
+    $('#btn-upload-more').disabled = false;
+    $('#files').disabled = false;
+    $('#teacher-eval').disabled = false;
+    $('#previous-batches').inert = false;
+    teacherType.disabled = false;
+    updateStartKeyBanner();
   }
 }
 
 $('#files').addEventListener('change', () => {
   const count = $('#files').files.length;
-  $('#upload').disabled = count === 0;
+  updateStartKeyBanner();
   message('#upload-status', count ? `${count} archivo(s) seleccionado(s) listos para procesar.` : '');
 });
 
 $('#upload').addEventListener('click', async () => {
   try {
-    await uploadFilesPipeline($('#files').files, false);
+    await uploadFilesPipeline($('#files').files);
   } catch (error) {
     message('#upload-status', error.message);
     alert('Error al procesar lote: ' + error.message);
-    $('#upload').disabled = false;
+    $('#exam-type').disabled = false;
+    updateStartKeyBanner();
     const startProgress = $('#start-progress');
     if (startProgress) startProgress.hidden = true;
   }
@@ -197,9 +147,8 @@ function renderBatch() {
     const blank = sheet.counts.blank || 0;
     const multiple = (sheet.counts.multiple || 0) + (sheet.counts.uncertain || 0);
     const studentInfo = sheet.student ? `<span class="sheet-student-sub" title="${escapeHtml(sheet.student)}">👤 ${escapeHtml(sheet.student)}</span>` : '';
-    const isPass = (sheet.score !== undefined ? sheet.score : 0) >= 50;
     const scoreInfo = (sheet.score !== undefined && (sheet.status === 'approved' || sheet.score !== 0))
-      ? `<span class="sheet-score-pill ${isPass ? 'score-high' : 'score-low'}" title="Nota del examen: ${sheet.score.toFixed(2)} pts (${isPass ? 'Aprobado' : 'Desaprobado'})">🎯 Nota: ${sheet.score.toFixed(2)} pts</span>`
+      ? `<span class="sheet-score-pill" title="Nota del examen: ${sheet.score.toFixed(2)} pts">🎯 Nota: ${sheet.score.toFixed(2)} pts</span>`
       : '';
     button.innerHTML = `
       <span class="sheet-name">${index + 1}. ${escapeHtml(sheet.source_name)}${sheet.page_number ? ` · p. ${sheet.page_number}` : ''}</span>
@@ -259,12 +208,6 @@ function updateExamStats() {
   const elMultiple = $('#stat-multiple-count');
 
   if (elScore) elScore.textContent = finalScore.toFixed(2);
-  const scoreBox = document.querySelector('.stat-box.stat-score');
-  if (scoreBox) {
-    const hasEval = (state.current.score !== undefined && (state.current.status === 'approved' || state.current.score !== 0)) || hasKey;
-    scoreBox.classList.toggle('score-low', hasEval && finalScore < 50);
-    scoreBox.classList.toggle('score-high', hasEval && finalScore >= 50);
-  }
   if (elCorrect) elCorrect.textContent = finalCorrect;
   if (elIncorrect) elIncorrect.textContent = finalIncorrect;
   if (elMarked) elMarked.textContent = marked;
@@ -281,7 +224,15 @@ function updateApproveButton() {
   const isApproved = state.current.status === 'approved';
   const isAssigned = Boolean((state.current.student || state.current.student_name || state.current.student_code || '').trim());
 
-  if (isApproved) {
+  const locked = isApproved || !state.batch.active;
+  for (const selector of ['#reread','#threshold','#btn-manual-correct','#student-combo-input','#student-combo-clear','#student-combo-toggle']) {
+    $(selector).disabled = locked;
+  }
+  $('#student-combobox-wrap').inert = locked;
+  if (!state.batch.active) {
+    btn.textContent = 'Evaluación cerrada';
+    btn.disabled = true;
+  } else if (isApproved) {
     btn.textContent = 'Aprobada';
     btn.disabled = true;
     btn.title = 'Esta hoja ya está aprobada.';
@@ -298,7 +249,14 @@ function updateApproveButton() {
 
 async function openSheet(id) {
   message('#viewer-status', 'Cargando hoja...');
-  state.current = await request(`/api/sheets/${id}`);
+  const loaded = await request(`/api/sheets/${id}`);
+  if (loaded.batch_id !== state.batch.id) {
+    alert('La hoja se trasladó a un nuevo lote por cambio de clave. Actualice sus lotes.');
+    location.reload();
+    return;
+  }
+  state.current = loaded;
+  Object.assign(state.batch.sheets.find(s => s.id === id), state.current);
   const position = state.batch.sheets.findIndex((sheet) => sheet.id === id) + 1;
   $('#sheet-index').textContent = `Hoja ${position} de ${state.batch.sheets.length}`;
   $('#sheet-title').textContent = state.current.source_name + (state.current.page_number ? ` · página ${state.current.page_number}` : '');
@@ -356,8 +314,9 @@ function draw() {
 $('#threshold').addEventListener('input', () => { $('#threshold-value').textContent = $('#threshold').value; });
 $('#reread').addEventListener('click', async () => {
   try {
+    if (!confirm('La relectura sustituirá todas las correcciones manuales de esta hoja. ¿Continuar?')) return;
     message('#viewer-status', 'Leyendo la hoja con el umbral seleccionado...');
-    const sheet = await request(`/api/sheets/${state.current.id}/read`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ threshold: Number($('#threshold').value) }) });
+    const sheet = await request(`/api/sheets/${state.current.id}/read`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed:true, revision:state.current.revision, threshold: Number($('#threshold').value) }) });
     state.current = sheet;
     const target = state.batch.sheets.find((item) => item.id === sheet.id);
     Object.assign(target, sheet);
@@ -379,7 +338,12 @@ $('#approve').addEventListener('click', async () => {
     return;
   }
   try {
-    state.current = await request(`/api/sheets/${state.current.id}/approve`, { method: 'POST' });
+    const issues = state.current.answers.filter(a => ['multiple','uncertain'].includes(a.state));
+    const warnings = [];
+    if (!state.current.grid_calibration) warnings.push('No se detectó la cuadrícula. Compruebe la alineación.');
+    if (issues.length) warnings.push('Preguntas con marcas múltiples o inciertas: ' + issues.map(a => a.question).join(', ') + '. Se califican como errores.');
+    if (warnings.length && !confirm(warnings.join(' ') + ' ¿Revisó la imagen y confirma la calificación?')) return;
+    state.current = await sendJSON('/api/sheets/' + state.current.id + '/approve', {revision: state.current.revision, confirmed: !!warnings.length});
     const target = state.batch.sheets.find((sheet) => sheet.id === state.current.id);
     Object.assign(target, state.current);
     renderBatch();
@@ -416,7 +380,7 @@ if (btnUploadMore && moreFilesInput) {
     const files = moreFilesInput.files;
     if (!files || files.length === 0) return;
     try {
-      await uploadFilesPipeline(files, true);
+      await uploadFilesPipeline(files);
     } catch (err) {
       alert('Error al subir más exámenes: ' + err.message);
       message('#viewer-status', err.message);
@@ -644,10 +608,12 @@ $('#modal-submit').addEventListener('click', async () => {
       });
     });
 
+    const reason = prompt('Motivo de la corrección');
+    if (!reason?.trim()) return;
     const updatedSheet = await request(`/api/sheets/${state.current.id}/answers`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ answers: newAnswers }),
+      body: JSON.stringify({ answers: newAnswers, reason, revision:state.current.revision }),
     });
 
     state.current = updatedSheet;
@@ -680,13 +646,19 @@ const studentStatusTag = $('#student-status-tag');
 
 async function loadStudents() {
   try {
-    const res = await request('/api/students');
+    const scope = state.batch ? '?' + new URLSearchParams({evaluation:state.batch.evaluation, kind:state.batch.exam_type}) : '';
+    const res = await request('/api/students' + scope);
     state.students = res.students || [];
+    state.rosterVersion = res.version;
     if (studentCountBadge) {
       studentCountBadge.textContent = `${state.students.length} alumnos`;
     }
+    message('#roster-status', state.students.length + ' alumnos activos');
+    return true;
   } catch (err) {
-    console.error('Error cargando lista de alumnos:', err);
+    message('#roster-status', err.message);
+    message('#upload-status', err.message);
+    return false;
   }
 }
 
@@ -730,48 +702,19 @@ function filterStudents(query = '') {
       const codeMatch = normalizeSearch(s.code).includes(q);
       const nameMatch = normalizeSearch(s.name).includes(q);
       const labelMatch = normalizeSearch(s.label).includes(q);
-      return codeMatch || nameMatch || labelMatch;
+      return codeMatch || nameMatch || labelMatch || s.dni.includes(q);
     });
   }
   renderStudentDropdownOptions();
 }
 
-function getAssignedToOtherInfo(studentOrData) {
-  if (!state.batch?.sheets || !studentOrData) return null;
-  const targetCode = (studentOrData.code || '').trim().toLowerCase();
-  const targetName = (studentOrData.name || '').trim().toLowerCase();
-  const targetLabel = (studentOrData.label || studentOrData.student || '').trim().toLowerCase();
-
-  for (let i = 0; i < state.batch.sheets.length; i++) {
-    const sheet = state.batch.sheets[i];
-    if (sheet.id === state.current?.id) continue;
-    const otherCode = (sheet.student_code || '').trim().toLowerCase();
-    const otherName = (sheet.student_name || '').trim().toLowerCase();
-    const otherLabel = (sheet.student || `${sheet.student_code || ''} - ${sheet.student_name || ''}`).trim().toLowerCase();
-
-    if (targetCode && otherCode && targetCode === otherCode) {
-      return {
-        sheetIndex: i + 1,
-        sourceName: sheet.source_name,
-        display: sheet.student || `${sheet.student_code} - ${sheet.student_name}`.trim()
-      };
-    }
-    if (targetName && otherName && targetName === otherName) {
-      return {
-        sheetIndex: i + 1,
-        sourceName: sheet.source_name,
-        display: sheet.student || sheet.student_name
-      };
-    }
-    if (targetLabel && otherLabel && targetLabel === otherLabel) {
-      return {
-        sheetIndex: i + 1,
-        sourceName: sheet.source_name,
-        display: sheet.student
-      };
-    }
-  }
-  return null;
+function getAssignedToOtherInfo(student) {
+  const sheets = state.batch?.sheets || [];
+  const index = sheets.findIndex(sheet =>
+    sheet.id !== state.current?.id && sheet.student_id === student.id
+  );
+  if (index < 0) return null;
+  return { sheetIndex: index + 1, sourceName: sheets[index].source_name };
 }
 
 function renderStudentDropdownOptions() {
@@ -784,13 +727,12 @@ function renderStudentDropdownOptions() {
     noMatch.className = 'student-no-match';
     const query = studentInput ? studentInput.value.trim() : '';
     noMatch.innerHTML = query 
-      ? `<span>No se encontró "<strong>${escapeHtml(query)}</strong>".<br><small>Pulse Enter para asignarlo directamente.</small></span>`
+      ? `<span>No se encontró "<strong>${escapeHtml(query)}</strong>".</span>`
       : '<span>No hay alumnos en el padrón.</span>';
     studentOptionsList.appendChild(noMatch);
     return;
   }
 
-  const currentStudentLabel = (state.current?.student || '').trim().toLowerCase();
 
   state.filteredStudents.forEach((student, index) => {
     const item = document.createElement('div');
@@ -798,8 +740,7 @@ function renderStudentDropdownOptions() {
     item.setAttribute('role', 'option');
     item.dataset.index = index;
 
-    const isSelected = student.label.toLowerCase() === currentStudentLabel || 
-      (state.current?.student_code && state.current.student_code.toLowerCase() === student.code.toLowerCase());
+    const isSelected = state.current?.student_id === student.id;
     if (isSelected) {
       item.classList.add('selected');
     }
@@ -812,6 +753,7 @@ function renderStudentDropdownOptions() {
 
     item.innerHTML = `
       ${student.code ? `<span class="student-code-badge">${escapeHtml(student.code)}</span>` : ''}
+      ${student.dni ? `<span class="student-code-badge">DNI ${escapeHtml(student.dni)}</span>` : ''}
       <span class="student-name-text">${escapeHtml(student.name || student.label)}</span>
       ${assignedOther ? `<span class="student-assigned-badge" title="Ya asignado en Hoja ${assignedOther.sheetIndex}">🔒 Hoja ${assignedOther.sheetIndex}</span>` : ''}
     `;
@@ -861,52 +803,22 @@ function closeStudentDropdown() {
 
 async function selectStudent(student) {
   if (studentInput) studentInput.value = student.label;
-  await assignStudentToCurrentSheet(student.code, student.name, student.label);
+  await assignStudentToCurrentSheet(student.label, student.id);
   closeStudentDropdown();
 }
 
-async function assignStudentToCurrentSheet(studentCode, studentName, studentLabel) {
+async function assignStudentToCurrentSheet(label, studentId = null) {
   if (!state.current) return;
-  const sCode = (studentCode || '').trim();
-  const sName = (studentName || '').trim();
-  const sLabel = (studentLabel || '').trim();
-
-  // Validación de no duplicidad en el lote
-  if (sCode || sName || sLabel) {
-    let parsedCode = sCode;
-    let parsedName = sName;
-    if (!parsedCode && !parsedName && sLabel) {
-      if (sLabel.includes(' - ')) {
-        const parts = sLabel.split(' - ');
-        parsedCode = parts[0].trim();
-        parsedName = parts[1].trim();
-      } else if (sLabel.includes(',')) {
-        const parts = sLabel.split(',');
-        parsedCode = parts[0].trim();
-        parsedName = parts[1].trim();
-      }
-    }
-
-    const other = getAssignedToOtherInfo({ code: parsedCode, name: parsedName, label: sLabel });
-    if (other) {
-      alert(`No se puede asignar: El estudiante "${sLabel || parsedName || parsedCode}" ya está asignado a la Hoja ${other.sheetIndex} (${other.sourceName}).\n\nNo se permite asignar un mismo estudiante a dos exámenes.`);
-      syncStudentCombobox();
-      return;
-    }
-  }
-
   try {
     message('#viewer-status', 'Asignando estudiante al examen...');
     const res = await request(`/api/sheets/${state.current.id}/student`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ 
-        code: sCode, 
-        name: sName, 
-        student: sLabel 
-      }),
+      body: JSON.stringify({ revision:state.current.revision, student_id: studentId, student: label }),
     });
 
+    state.current.revision = res.revision;
+    state.current.student_id = res.student_id;
     state.current.student_code = res.student_code;
     state.current.student_name = res.student_name;
     state.current.student = res.student;
@@ -914,6 +826,7 @@ async function assignStudentToCurrentSheet(studentCode, studentName, studentLabe
 
     const target = state.batch?.sheets?.find((s) => s.id === state.current.id);
     if (target) {
+      target.student_id = res.student_id;
       target.student_code = res.student_code;
       target.student_name = res.student_name;
       target.student = res.student;
@@ -971,7 +884,7 @@ if (studentInput) {
         selectStudent(student);
       } else {
         const val = studentInput.value.trim();
-        await assignStudentToCurrentSheet('', '', val);
+        await assignStudentToCurrentSheet(val);
         closeStudentDropdown();
       }
     } else if (e.key === 'Escape') {
@@ -985,7 +898,7 @@ if (studentInput) {
         closeStudentDropdown();
         const typed = studentInput.value.trim();
         if (state.current && typed !== (state.current.student || '')) {
-          assignStudentToCurrentSheet('', '', typed);
+          assignStudentToCurrentSheet(typed);
         }
       }
     }, 200);
@@ -1008,7 +921,7 @@ if (studentClearBtn) {
   studentClearBtn.addEventListener('click', async (e) => {
     e.stopPropagation();
     studentInput.value = '';
-    await assignStudentToCurrentSheet('', '', '');
+    await assignStudentToCurrentSheet('');
     closeStudentDropdown();
     studentInput.focus();
   });
@@ -1033,10 +946,25 @@ const studentsSaveStatus = $('#students-save-status');
 
 if (btnManageStudents) {
   btnManageStudents.addEventListener('click', async () => {
-    await loadStudents();
-    if (studentsTextarea) {
-      studentsTextarea.value = state.students.map((s) => s.label).join('\n');
+    let careers;
+    try {
+      const [loaded, catalog] = await Promise.all([loadStudents(), request('/api/admin/careers')]);
+      if (!loaded) return;
+      careers = catalog;
+    } catch (error) {
+      message('#roster-status', error.message);
+      return;
     }
+    if (studentsTextarea) {
+      studentsTextarea.value = state.students.map(s => (s.dni
+        ? [s.dni, s.name, s.career || '']
+        : [s.code, '', s.name]).join(';')).join('\n');
+    }
+    $('#career-directory').replaceChildren(...careers.map(career => {
+      const item = document.createElement('li');
+      item.textContent = career.name + ' · ' + career.exam_type;
+      return item;
+    }));
     if (studentsSaveStatus) studentsSaveStatus.textContent = '';
     modalStudents.hidden = false;
     document.body.style.overflow = 'hidden';
@@ -1057,19 +985,22 @@ if (btnSaveStudents) {
     btnSaveStudents.textContent = 'Guardando...';
     try {
       const text = studentsTextarea.value;
+      studentsSaveStatus.textContent = '';
       const res = await request('/api/students', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ students_text: text }),
+        body: JSON.stringify({ students_text: text, version: state.rosterVersion }),
       });
       state.students = res.students || [];
+      state.rosterVersion = res.version;
       if (studentCountBadge) {
         studentCountBadge.textContent = `${state.students.length} alumnos`;
       }
       closeStudentsModal();
-      message('#viewer-status', `Padrón actualizado: ${state.students.length} alumnos registrados.`);
+      renderDashboard();
+      message('#roster-status', `Padrón actualizado: ${state.students.length} alumnos registrados.`);
     } catch (err) {
-      alert('Error al guardar el padrón: ' + err.message);
+      studentsSaveStatus.textContent = err.message;
     } finally {
       btnSaveStudents.disabled = false;
       btnSaveStudents.textContent = 'Guardar padrón';
@@ -1080,7 +1011,6 @@ if (btnSaveStudents) {
 /* ==================== CLAVE OFICIAL DE RESPUESTAS (140 PREGUNTAS) ==================== */
 const modalAnswerKey = $('#modal-answer-key');
 const btnOpenAnswerKey = $('#btn-open-answer-key');
-const btnWorkspaceKey = $('#btn-workspace-key');
 const btnCloseAnswerKey = $('#modal-key-close');
 const btnCancelAnswerKey = $('#modal-key-cancel');
 const btnSaveAnswerKey = $('#modal-key-save');
@@ -1100,28 +1030,88 @@ const btnKeyClear = $('#btn-key-clear');
 
 let modalKeyDraft = {};
 
-async function loadAnswerKey() {
+const adminType = $('#admin-type');
+const teacherType = $('#exam-type');
+const examName = $('#exam-name');
+let exams = [];
+
+function selectedExam(select) {
+  return exams.find(exam => exam.code === select.value);
+}
+
+function showAdminType() {
+  const exam = selectedExam(adminType);
+  examName.value = exam.name;
+  const drafts = exam.drafts || [];
+  const picker = $('#draft-select');
+  $('#draft-choice').hidden = !drafts.length;
+  picker.replaceChildren(...(exam.configured ? [new Option('Clave guardada', -2)] : []),
+    ...drafts.map((d,i) => new Option(Object.keys(d.key).length + ' respuestas · ' + d.origin, i)),
+    new Option('Empezar en blanco', -1));
+  picker.onchange = () => {
+    exam.draft = drafts[picker.value]?.key || {};
+    message('#admin-status', picker.value === '-2'
+      ? 'Clave guardada · ' + exam.count + ' respuestas'
+      : 'Borrador · ' + Object.keys(exam.draft).length + ' respuestas');
+  };
+  picker.onchange();
+}
+
+async function loadExamTypes(isAdmin) {
+  const select = isAdmin ? adminType : teacherType;
   try {
-    const res = await request('/api/answer-key');
-    state.answerKey = res.key || {};
-    updateStartKeyBanner();
-  } catch (err) {
-    console.error('Error cargando clave de respuestas:', err);
+    exams = await request('/api/exam-types');
+    const options = exams.map(exam => new Option(exam.code + ' · ' + exam.name, exam.code));
+    select.replaceChildren(...options);
+    select.disabled = false;
+    if (isAdmin) {
+      showAdminType();
+      btnOpenAnswerKey.disabled = false;
+      $('#save-name').disabled = false;
+    } else {
+      select.value = exams.find(exam => exam.count)?.code || exams[0].code;
+      updateStartKeyBanner();
+    }
+  } catch (error) {
+    message(isAdmin ? '#admin-status' : '#start-key-status-text', error.message);
   }
 }
 
 function updateStartKeyBanner() {
-  const count = Object.keys(state.answerKey || {}).filter((k) => state.answerKey[k]).length;
-  if (startKeyBanner && startKeyStatusText) {
-    if (count > 0) {
-      startKeyBanner.className = 'key-status-banner has-key';
-      startKeyStatusText.innerHTML = `✓ Clave oficial configurada (<strong>${count} de 140</strong> preguntas registradas).`;
-    } else {
-      startKeyBanner.className = 'key-status-banner';
-      startKeyStatusText.innerHTML = `⚠️ Clave oficial sin configurar. Configure la clave para calificar los exámenes.`;
-    }
+  const ready = !!teacherEvaluation()?.active && !!teacherEvaluation()?.keys[teacherType.value];
+  startKeyBanner.classList.toggle('has-key', ready);
+  startKeyStatusText.textContent = ready ? 'Clave publicada · versión ' + teacherEvaluation().keys[teacherType.value] : !teacherType.value ? 'Sin tipos disponibles. Consulte sus asignaciones con el administrador.' :
+    'Clave pendiente de publicación.';
+  $('#upload').disabled = !ready || !$('#files').files.length || teacherType.disabled;
+}
+
+async function saveExam(changes) {
+  const code = adminType.value;
+  const saved = await request('/api/answer-key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code, ...changes })
+  });
+  const exam = selectedExam(adminType);
+  const target = exams.find(item => item.code === code);
+  Object.assign(target, saved);
+  renderDashboard();
+  adminType.options[exams.indexOf(target)].text = code + ' · ' + saved.name;
+  if (exam === target) {
+    showAdminType();
+    message('#admin-status', code + (changes.key ? ` · Clave guardada con ${saved.count} respuestas.` : ' · Nombre guardado.'));
   }
 }
+
+adminType.addEventListener('change', showAdminType);
+teacherType.addEventListener('change', updateStartKeyBanner);
+$('#save-name').addEventListener('click', async () => {
+  try {
+    await saveExam({ name: examName.value });
+  } catch (error) {
+    message('#admin-status', error.message);
+  }
+});
 
 function updateModalKeyCountBadge() {
   if (!keySummaryBadge) return;
@@ -1132,7 +1122,7 @@ function updateModalKeyCountBadge() {
 function renderKeyModalGrid() {
   if (!keyBlocksContainer) return;
   keyBlocksContainer.innerHTML = '';
-  modalKeyDraft = { ...state.answerKey };
+
 
   for (let blockIdx = 0; blockIdx < 4; blockIdx++) {
     const startQ = blockIdx * 35 + 1;
@@ -1208,6 +1198,10 @@ function renderKeyModalGrid() {
 }
 
 function openAnswerKeyModal() {
+  const exam = selectedExam(adminType);
+  modalKeyDraft = { ...($('#draft-select').value === '-2' ? exam.key : exam.draft) };
+  keyPasteInput.value = '';
+  message('#modal-key-title', exam.code + ' · ' + examName.value);
   renderKeyModalGrid();
   if (keyPasteBox) keyPasteBox.hidden = true;
   if (modalAnswerKey) modalAnswerKey.hidden = false;
@@ -1220,7 +1214,6 @@ function closeAnswerKeyModal() {
 }
 
 if (btnOpenAnswerKey) btnOpenAnswerKey.addEventListener('click', openAnswerKeyModal);
-if (btnWorkspaceKey) btnWorkspaceKey.addEventListener('click', openAnswerKeyModal);
 if (btnCloseAnswerKey) btnCloseAnswerKey.addEventListener('click', closeAnswerKeyModal);
 if (btnCancelAnswerKey) btnCancelAnswerKey.addEventListener('click', closeAnswerKeyModal);
 
@@ -1284,50 +1277,28 @@ if (btnKeyCancelPaste) {
 }
 if (btnKeyApplyPaste) {
   btnKeyApplyPaste.addEventListener('click', () => {
-    const text = keyPasteInput ? keyPasteInput.value : '';
-    if (!text.trim()) return;
-    const tokens = text.replace(/[,;\t\r\n]/g, ' ').split(/\s+/).filter(Boolean);
-    let idx = 1;
+    const answers = {};
+    const tokens = keyPasteInput.value.trim().toUpperCase().split(/[,;\s]+/);
+    let next = 1;
     for (const token of tokens) {
-      const clean = token.toUpperCase().trim();
-      let matched = false;
-      for (const sep of [':', '-', '.']) {
-        if (clean.includes(sep)) {
-          const parts = clean.split(sep);
-          const q = parseInt(parts[0], 10);
-          const ans = parts[1]?.trim();
-          if (q >= 1 && q <= 140 && optionLetters.includes(ans)) {
-            modalKeyDraft[q] = ans;
-            matched = true;
-          }
-          break;
+      const numbered = token.match(/^([0-9]{1,3})[:.-]([A-E])$/);
+      if (numbered) {
+        const question = Number(numbered[1]);
+        if (question < 1 || question > 140 || answers[question]) {
+          return alert('Revise los números de pregunta repetidos o fuera de rango.');
         }
-      }
-      if (!matched) {
-        if (clean.length === 1 && optionLetters.includes(clean)) {
-          if (idx <= 140) {
-            modalKeyDraft[idx] = clean;
-            idx++;
-          }
-        } else if (/^[ABCDE]+$/.test(clean)) {
-          for (const ch of clean) {
-            if (idx <= 140) {
-              modalKeyDraft[idx] = ch;
-              idx++;
-            }
-          }
+        answers[question] = numbered[2];
+      } else if (/^[A-E]+$/.test(token)) {
+        for (const letter of token) {
+          if (next > 140 || answers[next]) return alert('Revise la cantidad y el orden de las respuestas.');
+          answers[next++] = letter;
         }
+      } else {
+        return alert('Use solo alternativas de A a E.');
       }
     }
-
-    keyBlocksContainer.querySelectorAll('.key-question-row').forEach((row) => {
-      const qNum = parseInt(row.querySelector('.key-q-num').textContent, 10);
-      const chosen = modalKeyDraft[qNum];
-      row.querySelectorAll('.key-opt-btn').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.option === chosen);
-      });
-    });
-    updateModalKeyCountBadge();
+    modalKeyDraft = answers;
+    renderKeyModalGrid();
     if (keyPasteBox) keyPasteBox.hidden = true;
   });
 }
@@ -1338,29 +1309,8 @@ if (btnSaveAnswerKey) {
     btnSaveAnswerKey.textContent = 'Guardando...';
 
     try {
-      const res = await request('/api/answer-key', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key: modalKeyDraft }),
-      });
-
-      state.answerKey = res.key || {};
-      updateStartKeyBanner();
-
-      if (state.batch) {
-        const batchData = await request(`/api/batches/${state.batch.id}`);
-        state.batch.sheets = batchData.sheets;
-        if (state.current) {
-          const updatedCurrent = state.batch.sheets.find((s) => s.id === state.current.id);
-          if (updatedCurrent) state.current = await request(`/api/sheets/${updatedCurrent.id}`);
-          updateExamStats();
-          updateApproveButton();
-        }
-        renderBatch();
-      }
-
+      await saveExam({ name: examName.value, key: modalKeyDraft });
       closeAnswerKeyModal();
-      message('#viewer-status', `Clave guardada (${res.count} respuestas). Los exámenes están en revisión.`);
     } catch (err) {
       alert('Error al guardar la clave: ' + err.message);
     } finally {
@@ -1370,9 +1320,57 @@ if (btnSaveAnswerKey) {
   });
 }
 
-// Inicializar lista de alumnos y clave al cargar la app
-loadStudents();
-loadAnswerKey();
+const loginForm = $('#login');
+
+function showWorkspace(user) {
+  loginForm.reset();
+  loginForm.hidden = true;
+  $('#account').hidden = false;
+  $('#identity').textContent = user.name === user.role ? user.name : `${user.name} · ${user.role}`;
+  $('#admin').hidden = user.role !== 'Administrador';
+  $('#start').hidden = user.role !== 'Docente';
+  if (user.role === 'Administrador') {
+    refreshDashboard();
+  } else {
+    teacherHome();
+  }
+}
+
+loginForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = loginForm.querySelector('button');
+  button.disabled = true;
+  message('#login-error', '');
+  try {
+    const user = await request('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.fromEntries(new FormData(loginForm)))
+    });
+    showWorkspace(user);
+  } catch (error) {
+    message('#login-error', error.message);
+    loginForm.elements.password.select();
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('#logout').addEventListener('click', async () => {
+  try {
+    await request('/api/logout', { method: 'POST' });
+    location.reload();
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
+window.addEventListener('DOMContentLoaded', () => {
+  request('/api/session').then(showWorkspace).catch((error) => {
+    loginForm.hidden = false;
+    if (error.status !== 401) message('#login-error', error.message);
+  });
+});
 
 /* ==================== TABLA DE RESULTADOS ==================== */
 const resultsPanel = $('#results-panel');
@@ -1411,7 +1409,7 @@ async function renderResultsTable() {
       <td class="cell-incorrect">${sheet.incorrect_count || 0}</td>
       <td class="cell-blank">${sheet.blank_count || 0}</td>
       <td class="cell-score">
-        <span class="score-pill ${parseFloat(score) >= 50 ? 'score-high' : 'score-low'}">${score} pts</span>
+        <span class="score-pill">${score} pts</span>
       </td>
     `;
     resultsTbody.appendChild(tr);

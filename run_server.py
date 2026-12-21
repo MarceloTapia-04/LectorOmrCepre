@@ -19,9 +19,9 @@ if getattr(sys, "frozen", False):
 else:
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-HOST = "127.0.0.1"
-PORT = 8000
-URL  = f"http://{HOST}:{PORT}"
+HOST = os.getenv("OMR_HOST", "0.0.0.0")
+PORT = int(os.getenv("OMR_PORT", "8000"))
+URL  = f"http://127.0.0.1:{PORT}"
 
 
 def _open_browser() -> None:
@@ -40,7 +40,8 @@ def main() -> None:
     print("  Cierra esta ventana para detener el servidor.")
     print("=" * 55)
 
-    threading.Thread(target=_open_browser, daemon=True).start()
+    if os.getenv("OMR_NO_BROWSER") != "1":
+        threading.Thread(target=_open_browser, daemon=True).start()
 
     uvicorn.run(
         "app.main:app",

@@ -1,45 +1,34 @@
 from __future__ import annotations
 
-import csv
 import io
 import json
+import re
 import shutil
+import tempfile
+from hashlib import sha256
+from threading import Lock
+from PIL import Image
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 import cv2
 import pymupdf
 import numpy as np
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import APIRouter, Depends, Form, Request, FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from app import auth, roster, admin, workflow as flow
 from app.grid import CANVAS_H, CANVAS_W, OPTIONS, center, detect_grid
 
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-# ── Rutas compatibles con PyInstaller onefile ──────────────────────────────
-if getattr(sys, "frozen", False):
-    # Cuando corre como .exe:
-    #   sys._MEIPASS  → carpeta temporal con el código/assets del bundle
-    #   sys.executable → ruta del propio .exe
-    BUNDLE_ROOT = Path(sys._MEIPASS)           # type: ignore[attr-defined]
-    DATA_ROOT   = Path(sys.executable).parent  # carpeta junto al .exe
-else:
-    BUNDLE_ROOT = Path(__file__).resolve().parent.parent
-    DATA_ROOT   = BUNDLE_ROOT
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
+STATIC_DIR = ROOT / "app" / "static"
 
-# ROOT se usa para localizar app/static (dentro del bundle)
-ROOT = BUNDLE_ROOT
-# DATA, UPLOADS y PROCESSED van junto al .exe (persistentes entre ejecuciones)
-DATA      = DATA_ROOT / "data"
-UPLOADS   = DATA / "uploads"
-PROCESSED = DATA / "processed"
-for directory in (UPLOADS, PROCESSED):
-    directory.mkdir(parents=True, exist_ok=True)
 
 MAX_SHEETS = 2000
 _WORKERS = min(8, max(4, os.cpu_count() or 4))
@@ -59,10 +48,13 @@ class Sheet:
     id: str
     source_name: str
     page_number: int | None
-    source_path: Path
+    source_path: Path | None = None
+    revision: int = 0
+    position: int = 0
     corrected_path: Path | None = None
     status: str = "pending"
     threshold: int = 180
+    student_id: int | None = None
     student_code: str = ""
     student_name: str = ""
     score: float = 0.0
@@ -76,14 +68,38 @@ class Sheet:
 @dataclass
 class Batch:
     id: str
+    owner_id: int
+    exam_type: str
+    key: dict[int, str]
+    evaluation: str
+    version: int
+    title: str
+    active: bool = True
     sheets: list[Sheet] = field(default_factory=list)
+    upload_lock: Lock = field(default_factory=Lock)
 
 
-BATCHES: dict[str, Batch] = {}
+
 app = FastAPI(title="Lector OMR local")
 
 
-class ReadRequest(BaseModel):
+class Change(BaseModel):
+    revision: int = Field(ge=1)
+
+
+class Review(Change):
+    confirmed: bool = False
+
+
+class Reason(Change):
+    reason: str = Field(min_length=1, max_length=300)
+
+
+class Reopening(Reason):
+    target_version: int | None = None
+
+
+class ReadRequest(Review):
     threshold: int = Field(default=180, ge=0, le=255)
 
 
@@ -91,128 +107,74 @@ class AnswerUpdateItem(BaseModel):
     question: int
     answer: str = ""
     state: str = "blank"
-    confidence: float = 1.0
+    confidence: float = Field(default=1.0, ge=0, le=1)
 
 
-class AnswersUpdateRequest(BaseModel):
-    answers: list[AnswerUpdateItem]
+class AnswersUpdateRequest(Reason):
+    answers: list[AnswerUpdateItem] = Field(min_length=140, max_length=140)
 
 
-class StudentItem(BaseModel):
-    code: str = ""
-    name: str = ""
-
-
-class AssignStudentRequest(BaseModel):
+class AssignStudentRequest(Change):
+    student_id: int | None = None
     code: str = ""
     name: str = ""
     student: str = ""
 
 
-class StudentsUpdateRequest(BaseModel):
-    students_text: str | None = None
-    students: list[StudentItem] | None = None
-
-
 class AnswerKeyRequest(BaseModel):
+    code: str = Field(default="T01", pattern=r"^T0[1-5]$")
+    name: str | None = Field(default=None, max_length=120)
     key: dict[int, str] | None = None
     key_text: str | None = None
 
 
-STUDENTS_FILE = DATA / "alumnos.txt"
-KEY_FILE = DATA / "clave.json"
-
-
-def load_students_from_file() -> list[dict[str, str]]:
-    if not STUDENTS_FILE.exists():
-        return []
-    students = []
-    seen = set()
-    with STUDENTS_FILE.open("r", encoding="utf-8", errors="ignore") as f:
-        for line in f:
-            clean = line.strip()
-            if not clean or clean.startswith("#"):
-                continue
-            code = ""
-            name = ""
-            if " - " in clean:
-                parts = clean.split(" - ", 1)
-                code, name = parts[0].strip(), parts[1].strip()
-            elif "," in clean:
-                parts = clean.split(",", 1)
-                code, name = parts[0].strip(), parts[1].strip()
-            elif "\t" in clean:
-                parts = clean.split("\t", 1)
-                code, name = parts[0].strip(), parts[1].strip()
-            elif ";" in clean:
-                parts = clean.split(";", 1)
-                code, name = parts[0].strip(), parts[1].strip()
-            else:
-                parts = clean.split(" ", 1)
-                if len(parts) == 2 and parts[0].isalnum() and len(parts[0]) >= 3:
-                    code, name = parts[0].strip(), parts[1].strip()
-                else:
-                    name = clean
-            label = f"{code} - {name}" if code and name else (code or name)
-            key = (code.upper(), name.upper())
-            if key not in seen:
-                seen.add(key)
-                students.append({"code": code, "name": name, "label": label})
-    return students
-
-
-def load_answer_key() -> dict[int, str]:
-    if not KEY_FILE.exists():
-        return {}
-    try:
-        with KEY_FILE.open("r", encoding="utf-8") as f:
-            data = json.load(f)
-            return {int(k): str(v).upper().strip() for k, v in data.items() if str(v).strip()}
-    except Exception:
-        return {}
-
-
-def save_answer_key(key_dict: dict[int, str]) -> None:
-    cleaned = {str(k): str(v).upper().strip() for k, v in key_dict.items() if str(v).strip()}
-    with KEY_FILE.open("w", encoding="utf-8") as f:
-        json.dump(cleaned, f, indent=2, ensure_ascii=False)
-
-
 def parse_key_text(text: str) -> dict[int, str]:
-    res: dict[int, str] = {}
-    tokens = text.replace(",", " ").replace(";", " ").replace("\t", " ").split()
-    idx = 1
-    for token in tokens:
-        token = token.strip().upper()
+    answers = {}
+    for token in re.split(r"[,;\s]+", text.upper().strip()):
         if not token:
             continue
-        matched = False
-        for sep in (":", "-", "."):
-            if sep in token:
-                parts = token.split(sep, 1)
-                if parts[0].isdigit():
-                    q_num = int(parts[0])
-                    ans = parts[1].strip()
-                    if ans in "ABCDE":
-                        res[q_num] = ans
-                        matched = True
-                break
-        if not matched:
-            if token in "ABCDE":
-                if idx <= 140:
-                    res[idx] = token
-                    idx += 1
-            elif token.isalpha() and all(c in "ABCDE" for c in token):
-                for c in token:
-                    if idx <= 140:
-                        res[idx] = c
-                        idx += 1
-    return res
+        numbered = re.fullmatch(r"([0-9]{1,3})[:.-]([A-E])", token)
+        if numbered:
+            question = int(numbered[1])
+            if question in answers:
+                raise HTTPException(400, "Pregunta repetida en la clave.")
+            answers[question] = numbered[2]
+        elif re.fullmatch("[A-E]+", token):
+            for letter in token:
+                question = len(answers) + 1
+                if question in answers:
+                    raise HTTPException(400, "Pregunta repetida en la clave.")
+                answers[question] = letter
+        else:
+            raise HTTPException(400, "Solo se admiten alternativas de A a E.")
+    return answers
 
 
-def grade_sheet(sheet: Sheet, key: dict[int, str] | None = None) -> None:
-    if key is None:
-        key = load_answer_key()
+def exam_catalog():
+    with auth.database() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT CodigoTipo AS code, Nombre AS name, ClaveRespuestas AS answers "
+                       "FROM TipoExamen ORDER BY CodigoTipo")
+        rows = cursor.fetchall()
+    for row in rows:
+        answers = row.pop("answers")
+        row["configured"] = answers is not None
+        row["key"] = decode_key(answers)
+        row["count"] = len(row["key"])
+    return rows
+
+
+def decode_key(answers: str | None) -> dict[int, str]:
+    return {question: answer for question, answer in enumerate(answers or "", 1) if answer in OPTIONS}
+
+
+def exam_by_code(code: str):
+    for exam in exam_catalog():
+        if exam["code"] == code:
+            return exam
+    raise HTTPException(404, "Tipo de examen desconocido.")
+
+
+def grade_sheet(sheet: Sheet, key: dict[int, str]) -> None:
     if not key:
         sheet.score = 0.0
         sheet.correct_count = 0
@@ -231,8 +193,6 @@ def grade_sheet(sheet: Sheet, key: dict[int, str] | None = None) -> None:
         user_ans = (ans.answer or "").strip().upper()
 
         if not correct_ans:
-            if not user_ans or ans.state == "blank":
-                blank += 1
             continue
 
         if not user_ans or ans.state == "blank":
@@ -260,8 +220,10 @@ def sheet_payload(sheet: Sheet, with_answers: bool = False) -> dict:
     student_label = f"{sheet.student_code} - {sheet.student_name}".strip(" - ") if (sheet.student_code or sheet.student_name) else ""
     payload = {
         "id": sheet.id,
+        "revision": sheet.revision,
         "source_name": sheet.source_name,
         "page_number": sheet.page_number,
+        "student_id": sheet.student_id,
         "student_code": sheet.student_code,
         "student_name": sheet.student_name,
         "student": student_label,
@@ -273,7 +235,7 @@ def sheet_payload(sheet: Sheet, with_answers: bool = False) -> dict:
         "blank_count": sheet.blank_count,
         "counts": counts,
         "grid_calibration": sheet.grid_calibration,
-        "image_url": f"/api/sheets/{sheet.id}/image" if sheet.corrected_path else None,
+        "image_url": f"/api/sheets/{sheet.id}/image",
         "source_image_url": f"/api/sheets/{sheet.id}/source-image",
     }
     if with_answers:
@@ -281,33 +243,146 @@ def sheet_payload(sheet: Sheet, with_answers: bool = False) -> dict:
     return payload
 
 
-def find_batch_and_sheet(sheet_id: str) -> tuple[Batch, Sheet]:
-    for batch in BATCHES.values():
-        for sheet in batch.sheets:
-            if sheet.id == sheet_id:
-                return batch, sheet
-    raise HTTPException(404, "Hoja no encontrada")
+def encode(sheet):
+    data = asdict(sheet)
+    for field_name in ("source_path", "corrected_path", "revision", "position"):
+        data.pop(field_name)
+    return json.dumps(data, ensure_ascii=False, default=float)
 
 
-def find_sheet(sheet_id: str) -> Sheet:
-    _, sheet = find_batch_and_sheet(sheet_id)
-    return sheet
+def decode(row):
+    data = json.loads(row["payload"])
+    data["answers"] = [Answer(**a) for a in data["answers"]]
+    return Sheet(
+        **data,
+        revision=row["revision"],
+        position=row["position_no"],
+    )
 
 
-def page_images(file_path: Path, content_type: str) -> list[np.ndarray]:
-    if content_type == "application/pdf" or file_path.suffix.lower() == ".pdf":
-        pages = []
-        with pymupdf.open(file_path) as document:
-            for page in document:
-                pixmap = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
-                arr = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(pixmap.height, pixmap.width, pixmap.n)
-                image = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR) if pixmap.n == 3 else arr
-                pages.append(image)
-        return pages
-    image = cv2.imread(str(file_path), cv2.IMREAD_COLOR)
-    if image is None:
-        raise ValueError("No se pudo leer la imagen")
-    return [image]
+def load(batch_id=None, sheet_id=None, owner=None):
+    with flow.transaction() as q:
+        if sheet_id:
+            row = q.one("SELECT LoteId AS batch,DatosLectura AS payload,Revision AS revision,Posicion AS position_no FROM HojaRespuesta WHERE HojaId=?", sheet_id)
+            if not row:
+                raise HTTPException(404, "Hoja no encontrada.")
+            batch_id = row["batch"]
+        b = q.one(flow.BATCH_QUERY + " WHERE b.LoteId=?", batch_id)
+        if not b or (owner is not None and owner != b["teacher"]):
+            raise HTTPException(404, "Lote no encontrado.")
+        rows = (
+            [row]
+            if sheet_id
+            else q.rows("SELECT DatosLectura AS payload,Revision AS revision,Posicion AS position_no FROM HojaRespuesta WHERE LoteId=? ORDER BY Posicion", batch_id)
+        )
+        return Batch(
+            b["id"],
+            b["teacher"],
+            b["kind"],
+            decode_key(b["answers"]),
+            b["evaluation"],
+            b["version"],
+            b["title"],
+            bool(b["active"]),
+            [decode(r) for r in rows],
+        )
+
+
+def persist_upload(batch, files, user):
+    start = len(batch.sheets)
+    with tempfile.TemporaryDirectory(prefix="omr-") as directory:
+        added = append_uploads(batch, files, Path(directory))
+        with flow.transaction() as q:
+            flow.check_batch(q, batch)
+            if start == 0:
+                q.run(
+                    "INSERT INTO LoteExamen (LoteId,EvaluacionId,DocenteId,CodigoTipo,VersionClave,CreadoEn) VALUES(?,?,?,?,?,?)",
+                    batch.id,
+                    batch.evaluation,
+                    batch.owner_id,
+                    batch.exam_type,
+                    batch.version,
+                    flow.now(),
+                )
+            last = q.one(
+                "SELECT COUNT(*) AS n, COALESCE(MAX(Posicion),0) AS pos FROM HojaRespuesta WHERE LoteId=?",
+                batch.id,
+            )
+            if start != last["n"]:
+                raise HTTPException(409, "Cambió el lote. Actualice la lista antes de continuar.")
+            for pos, sheet in enumerate(batch.sheets[start:], last["pos"] + 1):
+                sheet.position = pos
+                flow.save_sheet(q, batch, sheet, encode(sheet), user, "Lectura")
+                q.run("INSERT INTO ImagenHoja(HojaId,ImagenOriginal,ImagenCorregida) VALUES(?,?,?)",
+                      sheet.id, sheet.source_path.read_bytes(), sheet.corrected_path.read_bytes())
+                sheet.source_path = sheet.corrected_path = None
+    return added
+
+
+def edit(sheet_id, request, user, reopening=False):
+    batch = load(sheet_id=sheet_id, owner=None if reopening else user["id"])
+    sheet = batch.sheets[0]
+    if request.revision != sheet.revision:
+        raise HTTPException(409, "Otra sesión modificó la hoja. Vuelva a abrirla.")
+    if (sheet.status == "approved") != reopening:
+        raise HTTPException(
+            409,
+            "Solo el administrador puede reabrir una hoja aprobada."
+            if not reopening
+            else "La hoja no está aprobada.",
+        )
+    return batch, sheet
+
+
+def save(batch, sheet, user, action, reason=""):
+    with flow.transaction() as q:
+        flow.check_batch(q, batch)
+        flow.save_sheet(q, batch, sheet, encode(sheet), user, action, reason)
+    return sheet_payload(sheet, True)
+
+
+PDF_LOCK = Lock()
+
+
+def page_images(upload: UploadFile, remaining: int):
+    name = upload.filename or "sin nombre"
+    suffix = Path(name).suffix.lower()
+    formats = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG"}
+    if suffix not in {*formats, ".pdf"}:
+        raise HTTPException(400, f"{name}. Seleccione un PDF, JPG o PNG.")
+    if remaining < 1:
+        raise HTTPException(400, f"{name}. El lote supera las {MAX_SHEETS} hojas.")
+    if not upload.file.read(1):
+        raise HTTPException(400, f"{name}. El archivo está vacío.")
+    upload.file.seek(0)
+    if suffix != ".pdf":
+        with Image.open(upload.file) as image:
+            if image.format != formats[suffix]:
+                raise HTTPException(400, f"{name}. El contenido no coincide con la extensión.")
+            image.verify()
+        upload.file.seek(0)
+        data = np.frombuffer(upload.file.read(), dtype=np.uint8)
+        page = cv2.imdecode(data, cv2.IMREAD_COLOR)
+        if page is None:
+            raise HTTPException(400, f"{name}. Imagen dañada.")
+        yield None, page
+        return
+
+    # MuPDF debe ejecutarse en un solo hilo a la vez.
+    with PDF_LOCK, tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "document.pdf"
+        with path.open("wb") as output:
+            shutil.copyfileobj(upload.file, output)
+        with pymupdf.open(path) as document:
+            if not document.is_pdf or document.needs_pass or not document.page_count:
+                raise HTTPException(400, f"{name}. Se requiere un PDF con páginas y sin contraseña.")
+            if document.page_count > remaining:
+                raise HTTPException(400, f"{name}. Quedan {remaining} hojas disponibles en el lote.")
+            for index, page in enumerate(document, 1):
+                scale = min(2, 4096 / max(page.rect.width, page.rect.height))
+                pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csRGB, alpha=False)
+                pixels = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(pixmap.height, pixmap.width, 3)
+                yield index, cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)
 
 
 def order_corners(points: np.ndarray) -> np.ndarray:
@@ -392,141 +467,243 @@ def read_omr(image: np.ndarray, calibration: list[dict[str, float]] | None = Non
     return answers
 
 
-def process_sheet(sheet: Sheet) -> None:
+def process_sheet(sheet: Sheet, key: dict[int, str]) -> None:
     source = cv2.imread(str(sheet.source_path), cv2.IMREAD_COLOR)
     if source is None:
         raise ValueError("No se pudo abrir la hoja")
     corrected = normalize_image(source)
-    destination = PROCESSED / f"{sheet.id}.jpg"
-    cv2.imwrite(str(destination), corrected)
+    destination = sheet.source_path.with_suffix(".corrected.jpg")
+    if not cv2.imwrite(str(destination), corrected):
+        raise OSError("No se pudo guardar la imagen procesada")
     sheet.corrected_path = destination
     if not sheet.grid_calibration:
         sheet.grid_calibration = detect_grid(corrected)
     sheet.answers = read_omr(corrected, sheet.grid_calibration, sheet.threshold)
-    grade_sheet(sheet)
+    grade_sheet(sheet, key)
     sheet.status = "review"
 
 
-def _save_and_unpack_upload(upload: UploadFile) -> list[tuple[str, str, int | None, Path]]:
-    suffix = Path(upload.filename or "archivo").suffix.lower()
-    if suffix not in {".jpg", ".jpeg", ".png", ".pdf"}:
-        raise HTTPException(400, f"Formato no admitido: {upload.filename}")
-    saved = UPLOADS / f"{uuid.uuid4().hex}{suffix}"
-    with saved.open("wb") as target:
-        shutil.copyfileobj(upload.file, target)
-    pages = page_images(saved, upload.content_type or "")
-    results = []
-    for page_number, page in enumerate(pages, 1):
-        sheet_id = uuid.uuid4().hex
-        page_path = UPLOADS / f"{sheet_id}.jpg"
-        cv2.imwrite(str(page_path), page)
-        results.append((sheet_id, upload.filename or "sin-nombre", page_number if len(pages) > 1 else None, page_path))
-    return results
-
-
-@app.post("/api/batches")
-async def create_batch(files: list[UploadFile] = File(...)):
+def append_uploads(batch: Batch, files: list[UploadFile], directory: Path):
     if not files:
-        raise HTTPException(400, "Seleccione al menos un archivo")
-    batch = Batch(uuid.uuid4().hex)
-    BATCHES[batch.id] = batch
-    try:
-        new_sheets: list[Sheet] = []
-        with ThreadPoolExecutor(max_workers=_WORKERS) as executor:
-            file_results = list(executor.map(_save_and_unpack_upload, files))
-
-        for unpacked in file_results:
-            if len(batch.sheets) + len(new_sheets) + len(unpacked) > MAX_SHEETS:
-                raise HTTPException(400, f"El lote supera el límite de {MAX_SHEETS} hojas")
-            for sheet_id, source_name, page_num, page_path in unpacked:
-                new_sheets.append(Sheet(sheet_id, source_name, page_num, page_path))
-
-        batch.sheets.extend(new_sheets)
-
-        # Procesar análisis OMR en paralelo aprovechando todos los núcleos de CPU
-        with ThreadPoolExecutor(max_workers=_WORKERS) as executor:
-            list(executor.map(process_sheet, new_sheets))
-
-    except Exception:
-        BATCHES.pop(batch.id, None)
-        raise
-    return {"id": batch.id, "sheets": [sheet_payload(sheet) for sheet in batch.sheets]}
-
-
-@app.post("/api/batches/{batch_id}/sheets")
-async def add_sheets_to_batch(batch_id: str, files: list[UploadFile] = File(...)):
-    batch = BATCHES.get(batch_id)
-    if not batch:
-        raise HTTPException(404, "Lote no encontrado")
-    if not files:
-        raise HTTPException(400, "Seleccione al menos un archivo")
-    new_sheets: list[Sheet] = []
-    with ThreadPoolExecutor(max_workers=_WORKERS) as executor:
-        file_results = list(executor.map(_save_and_unpack_upload, files))
-
-    for unpacked in file_results:
-        if len(batch.sheets) + len(new_sheets) + len(unpacked) > MAX_SHEETS:
-            raise HTTPException(400, f"El lote supera el límite de {MAX_SHEETS} hojas")
-        for sheet_id, source_name, page_num, page_path in unpacked:
-            new_sheets.append(Sheet(sheet_id, source_name, page_num, page_path))
-
-    with ThreadPoolExecutor(max_workers=_WORKERS) as executor:
-        list(executor.map(process_sheet, new_sheets))
-
-    batch.sheets.extend(new_sheets)
-    return {"id": batch.id, "sheets": [sheet_payload(sheet) for sheet in batch.sheets], "added": len(new_sheets)}
+        raise HTTPException(400, "Seleccione al menos un archivo.")
+    with batch.upload_lock:
+        pending = []
+        for upload in files:
+            name = upload.filename or "sin nombre"
+            remaining = MAX_SHEETS - len(batch.sheets) - len(pending)
+            try:
+                for number, image in page_images(upload, remaining):
+                    sheet_id = uuid.uuid4().hex
+                    path = directory / f"{sheet_id}.jpg"
+                    pending.append(Sheet(sheet_id, name, number, path))
+                    if not cv2.imwrite(str(path), image):
+                        raise HTTPException(507, f"{name}. No se pudo guardar la página.")
+            except HTTPException:
+                raise
+            except Exception as exc:
+                raise HTTPException(
+                    400, f"{name}. No se pudo leer el archivo. Revise el formato y el contenido."
+                ) from exc
+        with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+            for sheet, future in [
+                (item, pool.submit(process_sheet, item, batch.key)) for item in pending
+            ]:
+                try:
+                    future.result()
+                except Exception as exc:
+                    raise HTTPException(400, f"No se pudo procesar {sheet.source_name}.") from exc
+        batch.sheets.extend(pending)
+        return len(pending)
 
 
-@app.get("/api/batches/{batch_id}")
-def get_batch(batch_id: str):
-    batch = BATCHES.get(batch_id)
-    if not batch:
-        raise HTTPException(404, "Lote no encontrado")
-    return {"id": batch.id, "sheets": [sheet_payload(sheet) for sheet in batch.sheets]}
+def batch_payload(batch: Batch):
+    return {
+        "id": batch.id,
+        "evaluation": batch.evaluation,
+        "title": batch.title,
+        "version": batch.version,
+        "active": batch.active,
+        "exam_type": batch.exam_type,
+        "key": batch.key,
+        "sheets": [sheet_payload(sheet) for sheet in batch.sheets],
+    }
 
 
-@app.get("/api/sheets/{sheet_id}")
-def get_sheet(sheet_id: str):
-    return sheet_payload(find_sheet(sheet_id), with_answers=True)
+def require_teacher(request: Request, user=Depends(auth.current_user)):
+    if user["role"] != "Docente":
+        raise HTTPException(403, "Esta acción requiere una cuenta docente.")
+    return user
 
 
-@app.get("/api/sheets/{sheet_id}/image")
-def get_image(sheet_id: str):
-    sheet = find_sheet(sheet_id)
-    if not sheet.corrected_path:
-        raise HTTPException(404, "Imagen no procesada")
-    return FileResponse(sheet.corrected_path, media_type="image/jpeg")
+teacher_api = APIRouter(dependencies=[Depends(require_teacher)])
+app.include_router(flow.router)
+app.include_router(flow.manager)
+app.include_router(auth.router)
+app.include_router(admin.router)
 
 
-@app.get("/api/sheets/{sheet_id}/source-image")
-def get_source_image(sheet_id: str):
-    return FileResponse(find_sheet(sheet_id).source_path, media_type="image/jpeg")
+@teacher_api.get("/api/batches")
+def my_batches(user=Depends(require_teacher)):
+    return flow.batches(user["id"])
 
 
-@app.post("/api/sheets/{sheet_id}/read")
-def reread_sheet(sheet_id: str, request: ReadRequest):
-    sheet = find_sheet(sheet_id)
-    if not sheet.corrected_path:
-        raise HTTPException(400, "La hoja no ha sido procesada")
-    corrected = cv2.imread(str(sheet.corrected_path), cv2.IMREAD_COLOR)
+@teacher_api.post("/api/batches")
+def create_batch(
+    files: list[UploadFile] = File(...),
+    exam_type: str = Form(...),
+    evaluation: str = Form(...),
+    user=Depends(require_teacher),
+):
+    with flow.transaction() as q:
+        info = flow.evaluation(q, evaluation, False)
+        key = flow.latest(q, evaluation, exam_type)
+        if not info["active"] or not key:
+            raise HTTPException(409, "Seleccione una evaluación activa con clave publicada.")
+    if not flow.allowed_students(evaluation, exam_type, user["id"]):
+        raise HTTPException(403, "No tiene estudiantes activos asignados para este tipo.")
+    batch = Batch(
+        uuid.uuid4().hex,
+        user["id"],
+        exam_type,
+        decode_key(key["answers"]),
+        evaluation,
+        key["version"],
+        info["title"],
+    )
+    persist_upload(batch, files, user)
+    return batch_payload(batch)
+
+
+@teacher_api.post("/api/batches/{batch_id}/sheets")
+def add_sheets_to_batch(batch_id: str, files: list[UploadFile] = File(...), user=Depends(require_teacher)):
+    batch = load(batch_id, owner=user["id"])
+    if not batch.active:
+        raise HTTPException(409, "Evaluación cerrada.")
+    added = persist_upload(batch, files, user)
+    return {**batch_payload(batch), "added": added}
+
+
+@teacher_api.get("/api/batches/{batch_id}")
+def get_batch(batch_id: str, user=Depends(require_teacher)):
+    return batch_payload(load(batch_id, owner=user["id"]))
+
+
+@app.get("/api/admin/summary", dependencies=[Depends(auth.administrator)])
+def admin_summary():
+    return admin.summary(flow.batches())
+
+
+@app.get("/api/admin/report.xlsx", dependencies=[Depends(auth.administrator)])
+def admin_report():
+    return admin.report(flow.batches(), exam_catalog())
+
+
+@teacher_api.get("/api/sheets/{sheet_id}")
+def get_sheet(sheet_id: str, user=Depends(require_teacher)):
+    batch = load(sheet_id=sheet_id, owner=user["id"])
+    return {**sheet_payload(batch.sheets[0], True), "batch_id": batch.id}
+
+
+@teacher_api.get("/api/sheets/{sheet_id}/image")
+def get_image(sheet_id: str, user=Depends(require_teacher)):
+    return image_response(sheet_id,user["id"])
+
+
+@teacher_api.get("/api/sheets/{sheet_id}/source-image")
+def get_source_image(sheet_id: str, user=Depends(require_teacher)):
+    return image_response(sheet_id,user["id"],original=True)
+
+
+def image_response(sheet_id, owner, original=False):
+    column = "ImagenOriginal" if original else "ImagenCorregida"
+    with flow.transaction() as q:
+        image = q.one(
+            f"SELECT i.{column} AS jpeg FROM ImagenHoja i JOIN HojaRespuesta s ON s.HojaId=i.HojaId "
+            "WHERE i.HojaId=? AND s.DocenteId=?",
+            sheet_id,
+            owner,
+        )
+    if image is None:
+        raise HTTPException(404, "Imagen no disponible.")
+    return Response(
+        content=image["jpeg"], media_type="image/jpeg", headers={"Cache-Control": "private, no-store"}
+    )
+
+
+@app.post("/api/admin/sheets/{sheet_id}/reopen", dependencies=[Depends(auth.administrator)])
+def reopen(sheet_id: str, request: Reopening, user=Depends(auth.current_user)):
+    if not request.reason.strip():
+        raise HTTPException(400, "Indique el motivo de la reapertura.")
+    batch, sheet = edit(sheet_id, request, user, True)
+    sheet.status = "review"
+    with flow.transaction() as q:
+        flow.evaluation(q, batch.evaluation)
+        # La revisión anterior permanece en HistorialHoja. Solo se retira el resultado vigente.
+        if not q.run("DELETE FROM ExamenRevisado WHERE HojaId=?", sheet.id):
+            raise HTTPException(409, "La hoja ya no tiene una aprobación vigente.")
+        if request.target_version and request.target_version != batch.version:
+            key = flow.latest(q, batch.evaluation, batch.exam_type)
+            if request.target_version != key["version"]:
+                raise HTTPException(409, "La clave publicada cambió. Actualice antes de reabrir.")
+            # Un lote siempre se exporta con una sola clave. Conservar intactas las demás hojas.
+            batch.id = uuid.uuid4().hex
+            batch.version = key["version"]
+            batch.key = decode_key(key["answers"])
+            grade_sheet(sheet, batch.key)
+            q.run(
+                "INSERT INTO LoteExamen (LoteId,EvaluacionId,DocenteId,CodigoTipo,VersionClave,CreadoEn) VALUES(?,?,?,?,?,?)",
+                batch.id,
+                batch.evaluation,
+                batch.owner_id,
+                batch.exam_type,
+                batch.version,
+                flow.now(),
+            )
+            q.run(
+                "UPDATE HojaRespuesta SET LoteId=?,Posicion=1 WHERE HojaId=? AND Revision=?",
+                batch.id,
+                sheet.id,
+                sheet.revision,
+            )
+        flow.save_sheet(q, batch, sheet, encode(sheet), user, "Reapertura", request.reason.strip())
+    return sheet_payload(sheet, True)
+
+
+@teacher_api.post("/api/sheets/{sheet_id}/read")
+def reread_sheet(sheet_id: str, request: ReadRequest, user=Depends(require_teacher)):
+    if not request.confirmed:
+        raise HTTPException(409, "Confirme la sustitución de las correcciones manuales.")
+    batch, sheet = edit(sheet_id, request, user)
+    jpeg = image_response(sheet_id, user["id"]).body
+    corrected = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if corrected is None:
+        raise HTTPException(404, "No se encontró la imagen procesada.")
     sheet.threshold = request.threshold
     sheet.answers = read_omr(corrected, sheet.grid_calibration, sheet.threshold)
-    grade_sheet(sheet)
+    grade_sheet(sheet, batch.key)
     sheet.status = "review"
-    return sheet_payload(sheet, with_answers=True)
+    return save(batch, sheet, user, "Relectura", "Sustitución confirmada, umbral " + str(request.threshold))
 
 
-@app.post("/api/sheets/{sheet_id}/answers")
-def update_answers(sheet_id: str, request: AnswersUpdateRequest):
-    sheet = find_sheet(sheet_id)
-    if len(request.answers) != 140:
-        raise HTTPException(400, "Se requieren exactamente 140 respuestas")
+@teacher_api.post("/api/sheets/{sheet_id}/answers")
+def update_answers(sheet_id: str, request: AnswersUpdateRequest, user=Depends(require_teacher)):
+    if not request.reason.strip() or [a.question for a in request.answers] != list(range(1, 141)):
+        raise HTTPException(400, "Indique el motivo y envíe las preguntas 1 a 140 en orden.")
+    batch, sheet = edit(sheet_id, request, user)
     scores_map = {ans.question: ans.scores for ans in sheet.answers}
     old_answers_map = {ans.question: ans.answer for ans in sheet.answers}
     new_answers: list[Answer] = []
     for item in request.answers:
         val = item.answer.strip().upper() if item.answer else ""
         old_val = old_answers_map.get(item.question, "")
+        original = sheet.answers[item.question - 1]
+        if val == old_val and item.state == original.state:
+            new_answers.append(original)
+            continue
+        if val not in ("", "DOBLE", "MULTIPLE", *OPTIONS) and val != old_val:
+            raise HTTPException(400, "Alternativa inválida.")
+        if item.state not in ("ok", "manual", "uncertain", "multiple", "blank"):
+            raise HTTPException(400, "Estado inválido.")
         if val in ("MULTIPLE", "DOBLE") or len(val) > 1 or item.state == "multiple":
             state = "multiple"
             val = val if (val in ("MULTIPLE", "DOBLE") or len(val) > 1) else "DOBLE"
@@ -550,122 +727,120 @@ def update_answers(sheet_id: str, request: AnswersUpdateRequest):
             )
         )
     sheet.answers = new_answers
-    grade_sheet(sheet)
+    grade_sheet(sheet, batch.key)
     sheet.status = "review"
-    return sheet_payload(sheet, with_answers=True)
+    return save(batch, sheet, user, "Corrección", request.reason.strip())
 
 
-@app.post("/api/sheets/{sheet_id}/approve")
-def approve_sheet(sheet_id: str):
-    sheet = find_sheet(sheet_id)
-    if not ((sheet.student_code or "").strip() or (sheet.student_name or "").strip()):
+@teacher_api.post("/api/sheets/{sheet_id}/approve")
+def approve_sheet(sheet_id: str, request: Review, user=Depends(require_teacher)):
+    batch, sheet = edit(sheet_id, request, user)
+    if not sheet.student_id or not any(
+        s["id"] == sheet.student_id
+        for s in flow.allowed_students(batch.evaluation, batch.exam_type, user["id"])
+    ):
         raise HTTPException(400, "No se puede aprobar la hoja porque no tiene un estudiante asignado")
+    if not request.confirmed and (
+        not sheet.grid_calibration or any(a.state in ("uncertain", "multiple") for a in sheet.answers)
+    ):
+        raise HTTPException(409, "Revise la calibración y las marcas dudosas antes de aprobar.")
     if len(sheet.answers) != 140:
         raise HTTPException(400, "La hoja no tiene una lectura completa")
-    grade_sheet(sheet)
+    grade_sheet(sheet, batch.key)
     sheet.status = "approved"
-    return sheet_payload(sheet, with_answers=True)
+    return save(
+        batch, sheet, user, "Aprobación", "Revisión de incidencias confirmada" if request.confirmed else ""
+    )
 
 
-@app.get("/api/answer-key")
-def get_answer_key():
-    key = load_answer_key()
-    return {"key": key, "count": len(key)}
-
-
-@app.post("/api/answer-key")
-def set_answer_key(request: AnswerKeyRequest):
-    key_dict: dict[int, str] = {}
-    if request.key is not None:
-        key_dict = {int(k): str(v).upper().strip() for k, v in request.key.items() if str(v).strip()}
-    elif request.key_text is not None:
-        key_dict = parse_key_text(request.key_text)
-
-    save_answer_key(key_dict)
-
-    # Recalcular todos los exámenes y ponerlos en "review"
-    for batch in BATCHES.values():
-        for sheet in batch.sheets:
-            sheet.status = "review"
-            grade_sheet(sheet, key_dict)
-
-    return {"key": key_dict, "count": len(key_dict), "message": "Clave guardada y exámenes puestos en revisión."}
-
-
-@app.get("/api/students")
-def get_students():
-    return {"students": load_students_from_file()}
-
-
-@app.post("/api/students")
-def update_students(request: StudentsUpdateRequest):
-    if request.students_text is not None:
-        lines = [line.strip() for line in request.students_text.splitlines() if line.strip()]
-        with STUDENTS_FILE.open("w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
-    elif request.students is not None:
-        lines = [f"{s.code} - {s.name}".strip(" - ") for s in request.students if s.code or s.name]
-        with STUDENTS_FILE.open("w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
-    return {"students": load_students_from_file()}
-
-
-@app.post("/api/sheets/{sheet_id}/student")
-def assign_student(sheet_id: str, request: AssignStudentRequest):
-    batch, sheet = find_batch_and_sheet(sheet_id)
-    code = request.code.strip()
-    name = request.name.strip()
-    student_str = request.student.strip()
-
-    if not code and not name and student_str:
-        if " - " in student_str:
-            parts = student_str.split(" - ", 1)
-            code, name = parts[0].strip(), parts[1].strip()
-        elif "," in student_str:
-            parts = student_str.split(",", 1)
-            code, name = parts[0].strip(), parts[1].strip()
+@app.get("/api/exam-types")
+def get_exam_types(user=Depends(auth.current_user)):
+    exams = exam_catalog()
+    for exam in exams:
+        if user["role"] != "Administrador":
+            exam.pop("key")
         else:
-            parts = student_str.split(" ", 1)
-            if len(parts) == 2 and parts[0].isalnum() and len(parts[0]) >= 3:
-                code, name = parts[0].strip(), parts[1].strip()
-            else:
-                name = student_str
+            with flow.transaction() as q:
+                drafts = q.rows(
+                    "SELECT Origen AS origin,Respuestas AS answers FROM BorradorClave WHERE CodigoTipo=? ORDER BY JSON_LENGTH(Respuestas) DESC",
+                    exam["code"],
+                )
+            if drafts:
+                exam["drafts"] = [{"origin": d["origin"], "key": json.loads(d["answers"])} for d in drafts]
+                exam["draft"] = exam["drafts"][0]["key"]
+    return exams
 
-    # Validar que ningún otro examen en este lote tenga ya asignado este estudiante
-    if code or name:
-        target_code = code.lower() if code else ""
-        target_name = name.lower() if name else ""
-        for idx, other in enumerate(batch.sheets, 1):
-            if other.id != sheet.id:
-                other_code = (other.student_code or "").strip().lower()
-                other_name = (other.student_name or "").strip().lower()
 
-                if target_code and other_code and target_code == other_code:
-                    other_display = f"{other.student_code} - {other.student_name}".strip(" - ")
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"El estudiante con código '{code}' ya está asignado a la Hoja {idx} ({other.source_name} - {other_display}). No se permite asignar un mismo estudiante a dos exámenes."
-                    )
+@app.get("/api/answer-key", dependencies=[Depends(auth.administrator)])
+def get_answer_key(code: str = "T01"):
+    return exam_by_code(code)
 
-                if target_name and other_name and target_name == other_name:
-                    other_display = f"{other.student_code} - {other.student_name}".strip(" - ")
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"El estudiante '{name}' ya está asignado a la Hoja {idx} ({other.source_name} - {other_display}). No se permite asignar un mismo estudiante a dos exámenes."
-                    )
 
-    sheet.student_code = code
-    sheet.student_name = name
-    if not (code or name) and sheet.status == "approved":
-        sheet.status = "review"
-    return sheet_payload(sheet, with_answers=True)
+@app.post("/api/answer-key", dependencies=[Depends(auth.administrator)])
+def set_answer_key(request: AnswerKeyRequest):
+    name = request.name.strip() if request.name is not None else None
+    if name == "":
+        raise HTTPException(400, "Escriba un nombre de examen.")
+    key = request.key
+    if request.key_text is not None:
+        key = parse_key_text(request.key_text)
+    answers = None
+    if key is not None:
+        key = {q: value.strip().upper() for q, value in key.items()}
+        if any(q < 1 or q > 140 or v not in OPTIONS for q, v in key.items()):
+            raise HTTPException(400, "Use números de pregunta del 1 al 140 y alternativas de A a E.")
+        answers = "".join(key.get(q, "-") for q in range(1, max(key, default=0) + 1))
+    elif name is None:
+        raise HTTPException(400, "Falta el nombre o la clave.")
+    with auth.database() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            "UPDATE TipoExamen SET Nombre=COALESCE(%s,Nombre), "
+            "ClaveRespuestas=COALESCE(%s,ClaveRespuestas) WHERE CodigoTipo=%s",
+            (name, answers, request.code),
+        )
+        connection.commit()
+    return exam_by_code(request.code)
+
+
+@app.get("/api/students", dependencies=[Depends(auth.current_user)])
+def get_students(evaluation: str="", kind: str="",user=Depends(auth.current_user)):
+    if user["role"]=="Administrador":
+        return roster.get_roster()
+    return {"students":flow.allowed_students(evaluation,kind,user["id"])}
+
+
+@app.post("/api/students", dependencies=[Depends(auth.administrator)])
+def update_students(request: roster.StudentsUpdateRequest):
+    return roster.save_roster(request)
+
+
+@teacher_api.post("/api/sheets/{sheet_id}/student")
+def assign_student(sheet_id: str, request: AssignStudentRequest,user=Depends(require_teacher)):
+    batch, sheet = edit(sheet_id,request,user)
+    selected = None
+    query = (request.code or request.student or request.name).strip().casefold()
+    if request.student_id is not None or query:
+        students = flow.allowed_students(batch.evaluation,batch.exam_type,user["id"])
+        if request.student_id is not None:
+            matches = [s for s in students if s["id"] == request.student_id]
+        else:
+            matches = [s for s in students if query in
+                       (s["code"].casefold(), s["dni"], s["name"].casefold(), s["label"].casefold())]
+        if len(matches) != 1:
+            raise HTTPException(400, "Seleccione un alumno del padrón por código o DNI.")
+        selected = matches[0]
+    student_id = selected["id"] if selected else None
+    sheet.student_id = student_id
+    sheet.student_code = (selected["code"] or selected["dni"]) if selected else ""
+    sheet.student_name = selected["name"] if selected else ""
+    return save(batch,sheet,user,"Vinculación")
 
 
 def build_excel_file(batch: Batch, is_detailed_view: bool = False) -> io.BytesIO:
     approved = [sheet for sheet in batch.sheets if sheet.status == "approved"]
     if not approved:
         raise HTTPException(400, "Apruebe al menos una hoja antes de exportar")
-    key = load_answer_key()
+    key = batch.key
 
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -715,7 +890,7 @@ def build_excel_file(batch: Batch, is_detailed_view: bool = False) -> io.BytesIO
         cell.border = thin_border
 
     # Fila 2: Clave Oficial
-    row_clave = ["", "", "CLAVE OFICIAL", "", "140", "", ""]
+    row_clave = ["", "", "CLAVE OFICIAL", "", len(key), "", ""]
     for q in range(1, 141):
         row_clave.append(key.get(q, "-").strip().upper() or "-")
     ws_matriz.append(row_clave)
@@ -764,12 +939,7 @@ def build_excel_file(batch: Batch, is_detailed_view: bool = False) -> io.BytesIO
 
         score_cell = ws_matriz.cell(row=curr_row, column=4)
         score_cell.number_format = '0.00'
-        if sheet.score >= 50:
-            score_cell.fill = fill_correct
-            score_cell.font = font_correct
-        else:
-            score_cell.fill = fill_incorrect
-            score_cell.font = font_incorrect
+        score_cell.font = font_bold
 
         for q in range(1, 141):
             col_idx = 7 + q
@@ -784,6 +954,9 @@ def build_excel_file(batch: Batch, is_detailed_view: bool = False) -> io.BytesIO
             if not user_ans or (ans and ans.state == "blank"):
                 cell.value = "-"
                 cell.fill = fill_blank
+                cell.font = font_gray
+            elif not correct_ans:
+                cell.value = user_ans
                 cell.font = font_gray
             elif user_ans == "DOBLE" or (ans and ans.state == "multiple") or len(user_ans) > 1:
                 cell.value = user_ans
@@ -846,7 +1019,7 @@ def build_excel_file(batch: Batch, is_detailed_view: bool = False) -> io.BytesIO
     ws_resumen = wb.create_sheet(title="Resumen")
     resumen_headers = [
         "N°", "Código", "Estudiante", "Correctas", "Incorrectas",
-        "En Blanco", "Nota Final", "Estado"
+        "En Blanco", "Nota Final", "Estado de revisión"
     ]
     ws_resumen.append(resumen_headers)
     for col_idx, _ in enumerate(resumen_headers, 1):
@@ -866,7 +1039,7 @@ def build_excel_file(batch: Batch, is_detailed_view: bool = False) -> io.BytesIO
             sheet.incorrect_count,
             sheet.blank_count,
             round(sheet.score, 4),
-            "Aprobado" if sheet.score >= 50 else "Desaprobado",
+            "Revisión aprobada",
         ]
         ws_resumen.append(row_data)
         row_num = idx + 1
@@ -879,16 +1052,9 @@ def build_excel_file(batch: Batch, is_detailed_view: bool = False) -> io.BytesIO
         nota_cell = ws_resumen.cell(row=row_num, column=7)
         nota_cell.number_format = '0.00'
         estado_cell = ws_resumen.cell(row=row_num, column=8)
-        if sheet.score >= 50:
-            nota_cell.fill = fill_correct
-            nota_cell.font = font_correct
-            estado_cell.fill = fill_correct
-            estado_cell.font = font_correct
-        else:
-            nota_cell.fill = fill_incorrect
-            nota_cell.font = font_incorrect
-            estado_cell.fill = fill_incorrect
-            estado_cell.font = font_incorrect
+        nota_cell.font = font_bold
+        estado_cell.fill = fill_correct
+        estado_cell.font = font_correct
 
     for col_idx, header in enumerate(resumen_headers, 1):
         max_len = len(header)
@@ -921,7 +1087,7 @@ def build_excel_file(batch: Batch, is_detailed_view: bool = False) -> io.BytesIO
             correct_ans = key.get(q, "").strip().upper()
             user_ans = (answer.answer or "").strip().upper()
             if not correct_ans:
-                res = "BLANCO" if not user_ans else "SIN_CLAVE"
+                res = "SIN_CLAVE"
                 pts = 0.0
             elif not user_ans or answer.state == "blank":
                 res = "BLANCO"
@@ -976,16 +1142,25 @@ def build_excel_file(batch: Batch, is_detailed_view: bool = False) -> io.BytesIO
         wb._sheets = [ws_resumen, ws_matriz, ws_detalle]
 
     output = io.BytesIO()
+    meta = wb.create_sheet("Identificación")
+    for label,value in [("Evaluación",batch.title),("Tipo",batch.exam_type),("Versión de clave",batch.version),
+                        ("Docente",batch.owner_id),("Lote",batch.id)]:
+        meta.append([label,value])
+    meta.column_dimensions["A"].width = 24
+    meta.column_dimensions["B"].width = 46
+    for page in wb:
+        for row in page:
+            for cell in row:
+                if cell.data_type=="f":
+                    cell.data_type="s"
     wb.save(output)
     output.seek(0)
     return output
 
 
-@app.get("/api/batches/{batch_id}/export.xlsx")
-def export_xlsx(batch_id: str):
-    batch = BATCHES.get(batch_id)
-    if not batch:
-        raise HTTPException(404, "Lote no encontrado")
+@teacher_api.get("/api/batches/{batch_id}/export.xlsx")
+def export_xlsx(batch_id: str,user=Depends(require_teacher)):
+    batch = load(batch_id,owner=user["id"])
     output = build_excel_file(batch, is_detailed_view=False)
     return StreamingResponse(
         output,
@@ -994,11 +1169,9 @@ def export_xlsx(batch_id: str):
     )
 
 
-@app.get("/api/batches/{batch_id}/export-detailed.xlsx")
-def export_detailed_xlsx(batch_id: str):
-    batch = BATCHES.get(batch_id)
-    if not batch:
-        raise HTTPException(404, "Lote no encontrado")
+@teacher_api.get("/api/batches/{batch_id}/export-detailed.xlsx")
+def export_detailed_xlsx(batch_id: str,user=Depends(require_teacher)):
+    batch = load(batch_id,owner=user["id"])
     output = build_excel_file(batch, is_detailed_view=True)
     return StreamingResponse(
         output,
@@ -1007,11 +1180,9 @@ def export_detailed_xlsx(batch_id: str):
     )
 
 
-@app.get("/api/batches/{batch_id}/results")
-def get_batch_results(batch_id: str):
-    batch = BATCHES.get(batch_id)
-    if not batch:
-        raise HTTPException(404, "Lote no encontrado")
+@teacher_api.get("/api/batches/{batch_id}/results")
+def get_batch_results(batch_id: str,user=Depends(require_teacher)):
+    batch = load(batch_id,owner=user["id"])
     approved = [sheet for sheet in batch.sheets if sheet.status == "approved"]
     results = []
     for idx, sheet in enumerate(approved, 1):
@@ -1032,5 +1203,20 @@ def get_batch_results(batch_id: str):
     return {"results": results, "total": len(results)}
 
 
-app.mount("/", StaticFiles(directory=ROOT / "app" / "static", html=True), name="static")
+app.include_router(teacher_api)
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+@app.api_route("/index.html", methods=["GET", "HEAD"], include_in_schema=False)
+def index():
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+
+    def version_asset(match: re.Match[str]) -> str:
+        filename = match["filename"]
+        version = sha256((STATIC_DIR / filename).read_bytes()).hexdigest()[:16]
+        return f'{match["attribute"]}="/{filename}?v={version}"'
+
+    html = re.sub(r'(?P<attribute>src|href)="/(?P<filename>[\w.-]+\.(?:js|css))"', version_asset, html)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+app.mount("/", StaticFiles(directory=STATIC_DIR), name="static")
 

@@ -1,0 +1,106 @@
+#admin { display:grid; grid-template-columns:210px minmax(0, 1fr); gap:32px; align-items:start; }
+#admin nav { display:grid; gap:5px; position:sticky; top:22px; }
+#admin nav strong { color:var(--muted); padding:12px 16px; }
+#admin nav button { padding:13px 16px; background:none; color:var(--navy); text-align:left; font-weight:600; }
+#admin nav button:hover, #admin .exam-row:hover { background:#e6eef7; }
+#admin nav button[aria-current] { background:#dceafa; color:#104e92; box-shadow:inset 4px 0 var(--blue); }
+.admin-content { min-width:0; display:grid; gap:18px; grid-template-columns:minmax(0,1fr); }
+.admin-page { display:grid; gap:20px; min-width:0; grid-template-columns:minmax(0,1fr); }
+.admin-columns { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:20px; }
+.admin-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+#admin h2 { font-size:28px; letter-spacing:-.03em; color:var(--navy); }
+#admin h3 { margin:0; color:var(--navy); font-size:18px; }
+#admin article { padding:24px; min-width:0; }
+#admin article p, #roster-status { margin-top:5px; color:var(--muted); }
+#admin-notice:empty, #teacher-error:empty { display:none; }
+#admin-notice, #teacher-error, #students-save-status { color:#a33128; }
+#metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); background:var(--navy); color:white; border-radius:12px; padding:22px 0; }
+#metrics button { background:none; padding:0 24px; text-align:left; color:#cde1f4; border-radius:0; font-weight:500; }
+#metrics button + button { border-left:1px solid #ffffff33; }
+#metrics button:hover { color:white; text-decoration:underline; }
+#metrics strong { display:block; color:white; font-size:32px; font-weight:650; letter-spacing:-.04em; }
+#key-bars, #exam-list { margin-top:16px; }
+#admin .exam-row { width:100%; display:grid; gap:7px; color:var(--navy); padding:9px 8px; background:transparent; }
+.exam-row span { display:flex; justify-content:space-between; gap:10px; align-items:center; }
+.exam-row b { text-align:left; overflow-wrap:anywhere; }
+.exam-row small { color:var(--muted); white-space:nowrap; font-size:13px; font-weight:500; }
+.exam-row progress { width:100%; height:9px; accent-color:var(--blue); border:none; border-radius:5px; overflow:hidden; }
+.exam-row progress::-webkit-progress-bar { background:#e7eef6; }
+.exam-row progress::-webkit-progress-value { background:var(--blue); border-radius:5px; }
+.exam-row progress[value="140"]::-webkit-progress-value { background:var(--green); }
+#review-chart { display:grid; justify-items:center; gap:16px; margin-top:24px; }
+.review-ring { width:170px; aspect-ratio:1; border-radius:50%; display:grid; place-items:center; }
+.review-ring div { width:135px; aspect-ratio:1; border-radius:50%; background:white; display:grid; align-content:center; text-align:center; color:var(--muted); }
+.review-ring strong { font-size:32px; color:var(--navy); }
+.review-legend { display:flex; gap:20px; flex-wrap:wrap; justify-content:center; }
+.review-legend span::before { content:""; display:inline-block; background:#a4b9cf; width:10px; height:10px; border-radius:50%; margin-right:6px; }
+.review-legend span:first-child::before { background:var(--green); }
+.admin-table { overflow:auto; max-height:65vh; }
+#admin article .admin-table { margin-top:16px; }
+.admin-table table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+.admin-table th, .admin-table td { text-align:left; padding:13px 16px; border-bottom:1px solid var(--line); }
+.admin-table th { position:sticky; top:0; background:#edf3f9; color:#395370; white-space:nowrap; font-weight:650; }
+.admin-table tr:last-child td { border-bottom:none; }
+.admin-table tbody tr:hover { background:#f5f9fe; }
+.admin-table button { padding:6px 12px; }
+.admin-table .enabled { color:var(--green); font-weight:650; }
+.admin-table .disabled { color:var(--muted); }
+#admin input:not([type=checkbox]) { min-width:0; max-width:100%; font:inherit; font-weight:400; padding:11px; border:1px solid #b8c9d8; border-radius:6px; }
+#admin input[type=search] { width:330px; }
+.admin-form { display:grid; gap:16px; align-content:start; }
+.admin-form label { display:grid; gap:6px; font-weight:600; min-width:0; }
+.admin-form .check-active { display:flex; }
+#teacher-dialog { width:min(420px,94vw); padding:28px; border:none; border-radius:14px; color:var(--ink); }
+#teacher-dialog::backdrop { background:#102a4399; }
+.download-admin { padding:10px 16px; background:var(--blue); color:white; border-radius:7px; font-weight:700; text-decoration:none; }
+@media(max-width:1050px) {
+  #admin { grid-template-columns:minmax(0,1fr); gap:18px; }
+  #admin nav { display:flex; flex-wrap:wrap; position:static; }
+  #admin nav strong { display:none; }
+  #admin nav button { padding:10px; }
+}
+@media(max-width:730px) {
+  .admin-columns { grid-template-columns:minmax(0,1fr); }
+  #metrics { grid-template-columns:1fr 1fr; row-gap:18px; }
+  #metrics button { padding:0 14px; }
+  #admin article { padding:16px; }
+  #admin h2 { font-size:22px; }
+}
+
+.flow:not([hidden]):not(dialog), .flow form:not([hidden]), .flow-row {
+  display:flex; flex-wrap:wrap; gap:14px; align-items:end;
+}
+.flow:not([hidden]):not(dialog) { flex-direction:column; align-items:stretch; }
+.flow label { display:grid; gap:6px; font-weight:600; flex:1; min-width:150px; }
+.flow input,.flow select { font:inherit; font-weight:400; color:var(--navy); background:white;
+  border:1px solid #aababf; padding:10px; border-radius:7px; width:100%; min-width:0; }
+.flow .wide { flex-basis:100%; }
+.flow .admin-table { max-height:420px; overflow:auto; }
+.flow h3 { margin:14px 0 0; }
+#start .flow { margin:14px 0; }
+#previous-batches button { text-align:left; }
+#history-dialog { width:min(1060px,95vw); padding:22px; border:none; border-radius:14px; }
+#history-dialog::backdrop { background:#102a4380; }
+#history-list { margin-top:16px; }
+#history-list td { white-space:normal; overflow-wrap:anywhere; }
+#eval-status:empty { display:none; }
+#eval-status { color:var(--muted); }
+#assign-form:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
+.assign-filters, .assign-actions { display:flex; flex-wrap:wrap; align-items:end; gap:12px; }
+.assign-filters label { flex-basis:185px; }
+.assign-actions label { flex:0 1 300px; }
+.assign-actions button { min-height:41px; }
+#assign-selection { align-self:center; color:var(--muted); }
+#admin #assign-candidates { margin-top:0; }
+#assign-candidates :is(th,td):first-child { width:44px; text-align:center; }
+#assign-candidates input[type="checkbox"] { width:18px; height:18px; margin:0; accent-color:var(--blue); vertical-align:middle; }
+#assign-candidates .student-dni { display:block; color:var(--muted); }
+#admin #assign-pending { border-left:3px solid #b67e24; background:#fff8e8; color:#644410; padding:9px 12px; }
+#assign-status:empty { display:none; }
+#career-dialog { width:min(500px,94vw); padding:24px; color:var(--ink); }
+#career-dialog::backdrop { background:#102a4380; }
+#career-dialog h2 { margin:0; font-size:22px; }
+#career-dialog label { display:grid; gap:6px; font-weight:600; margin-top:16px; }
+#career-dialog select { min-width:0; width:100%; padding:10px; border:1px solid #aababf; border-radius:7px; background:white; }
+#career-dialog .modal-actions { justify-content:flex-end; margin-top:18px; }
+#career-error { color:#a33128; }

@@ -6,6 +6,43 @@ header { min-height:102px; padding:22px max(24px,calc((100vw - 1560px)/2)); disp
 button,select { font:inherit; } button { border:0; border-radius:7px; background:var(--blue); color:#fff; padding:9px 12px; font-weight:750; cursor:pointer; } button:disabled { opacity:.45; cursor:not-allowed; }.secondary { color:#1d3b5b; background:#e7eef6; }.status { min-height:21px; margin-top:12px; color:var(--muted); }.summary { margin:12px 0; color:var(--muted); font-weight:650; }
 #workspace { display:grid; grid-template-columns:260px minmax(600px,1fr); align-items:start; gap:18px; }.queue,.viewer { padding:16px; }.queue-title,.viewer-title { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }.queue ol { list-style:none; padding:0; margin:0; max-height:72vh; overflow:auto; content-visibility:auto; }.sheet { width:100%; padding:11px 9px; border-radius:7px; border:1px solid transparent; background:transparent; color:var(--ink); text-align:left; display:block; }.sheet:hover,.sheet.active { background:#edf5ff; border-color:#b9d3f0; }.sheet-name { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:700; }.sheet-meta { display:flex; justify-content:space-between; margin-top:3px; font-size:12px; color:var(--muted); }.tag { font-size:11px; font-weight:800; text-transform:uppercase; }.tag.approved { color:var(--green); }.tag.review { color:var(--orange); }
 
+#account { display:flex; flex-wrap:wrap; gap:16px; align-items:center; }
+.access {
+  display:grid;
+  gap:20px;
+  max-width:410px;
+  margin:8vh auto;
+  padding:clamp(22px,5vw,38px);
+}
+.access h2 { font-size:25px; color:var(--navy); }
+.access label { display:grid; gap:6px; font-weight:650; }
+.access input, #exam-type, #admin-type {
+  width:100%;
+  font:inherit;
+  font-weight:400;
+  font-size:16px;
+  border:1px solid #aababf;
+  border-radius:6px;
+  padding:11px;
+}
+#exam-type, #admin-type { display:block; margin-top:6px; color:var(--navy); background:white; }
+#admin-status { color:var(--muted); }
+.access input:focus { outline:2px solid var(--blue); outline-offset:1px; }
+.access button { min-height:44px; }
+#login-error { color:#a72821; }
+#login-error:empty { display:none; }
+.bubbles { display:flex; gap:6px; color:var(--blue); }
+.bubbles span {
+  width:22px;
+  text-align:center;
+  line-height:20px;
+  border:1px solid var(--blue);
+  border-radius:50%;
+  font-size:11px;
+  font-weight:700;
+}
+.bubbles span:nth-child(3) { background:var(--blue); color:white; }
+
 /* Barra de progreso de subida y procesamiento masivo */
 .upload-progress-wrap {
   margin: 10px 0 12px;
