@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pymupdf
 
-from app.grid import BLOCKS, CANVAS_H, CANVAS_W, OPTIONS, OPTION_DX, ROW_DY, center
+from app.grid import CANVAS_H, CANVAS_W, OPTIONS, center
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "app" / "static" / "ficha-omr.pdf"

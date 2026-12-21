@@ -1,9 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-# LectorOMR – PyInstaller spec (onefile, no-console)
-
-import sys
-from pathlib import Path
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files
 
 # ── Recolectar datos de paquetes de terceros ───────────────────────────────
 datas = []

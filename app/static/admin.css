@@ -74,7 +74,6 @@
 .flow label { display:grid; gap:6px; font-weight:600; flex:1; min-width:150px; }
 .flow input,.flow select { font:inherit; font-weight:400; color:var(--navy); background:white;
   border:1px solid #aababf; padding:10px; border-radius:7px; width:100%; min-width:0; }
-.flow .wide { flex-basis:100%; }
 .flow .admin-table { max-height:420px; overflow:auto; }
 .flow h3 { margin:14px 0 0; }
 #start .flow { margin:14px 0; }

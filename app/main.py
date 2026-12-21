@@ -1,30 +1,31 @@
 from __future__ import annotations
 
-import io
 import json
+import os
 import re
 import shutil
+import sys
 import tempfile
-from hashlib import sha256
-from threading import Lock
-from PIL import Image
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
+from hashlib import sha256
 from pathlib import Path
+from threading import Lock
+
 import cv2
-import pymupdf
 import numpy as np
-from fastapi import APIRouter, Depends, Form, Request, FastAPI, File, HTTPException, UploadFile
+import pymupdf
+from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import auth, roster, admin, workflow as flow
+from app import admin, auth, roster
+from app import workflow as flow
+from app.batch_report import build_excel_file
 from app.grid import CANVAS_H, CANVAS_W, OPTIONS, center, detect_grid
-
-import os
-import sys
-from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 STATIC_DIR = ROOT / "app" / "static"
@@ -385,17 +386,6 @@ def page_images(upload: UploadFile, remaining: int):
                 yield index, cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)
 
 
-def order_corners(points: np.ndarray) -> np.ndarray:
-    ordered = np.zeros((4, 2), dtype=np.float32)
-    sums = points.sum(axis=1)
-    differences = np.diff(points, axis=1).reshape(-1)
-    ordered[0] = points[np.argmin(sums)]
-    ordered[2] = points[np.argmax(sums)]
-    ordered[1] = points[np.argmin(differences)]
-    ordered[3] = points[np.argmax(differences)]
-    return ordered
-
-
 def normalize_image(image: np.ndarray) -> np.ndarray:
     # Match the original HTML canvas model exactly: the complete image is
     # drawn into a fixed 1280 x 920 workspace before its grid is calibrated.
@@ -529,7 +519,7 @@ def batch_payload(batch: Batch):
     }
 
 
-def require_teacher(request: Request, user=Depends(auth.current_user)):
+def require_teacher(user=Depends(auth.current_user)):
     if user["role"] != "Docente":
         raise HTTPException(403, "Esta acción requiere una cuenta docente.")
     return user
@@ -836,348 +826,24 @@ def assign_student(sheet_id: str, request: AssignStudentRequest,user=Depends(req
     return save(batch,sheet,user,"Vinculación")
 
 
-def build_excel_file(batch: Batch, is_detailed_view: bool = False) -> io.BytesIO:
-    approved = [sheet for sheet in batch.sheets if sheet.status == "approved"]
-    if not approved:
-        raise HTTPException(400, "Apruebe al menos una hoja antes de exportar")
-    key = batch.key
-
-    from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-    from openpyxl.utils import get_column_letter
-
-    wb = Workbook()
-
-    font_header = Font(bold=True, color="FFFFFF", size=11)
-    font_bold = Font(bold=True, size=10)
-    font_gray = Font(size=10, color="8A99AD")
-    font_correct = Font(bold=True, size=10, color="0D6130")
-    font_incorrect = Font(bold=True, size=10, color="B52A10")
-
-    fill_header_navy = PatternFill(start_color="1D3C6E", end_color="1D3C6E", fill_type="solid")
-    fill_header_blue = PatternFill(start_color="2B579A", end_color="2B579A", fill_type="solid")
-    fill_clave = PatternFill(start_color="FFF3CD", end_color="FFF3CD", fill_type="solid")
-    fill_clave_q = PatternFill(start_color="D9E8FB", end_color="D9E8FB", fill_type="solid")
-    fill_correct = PatternFill(start_color="D9F2E6", end_color="D9F2E6", fill_type="solid")
-    fill_incorrect = PatternFill(start_color="FCE4EC", end_color="FCE4EC", fill_type="solid")
-    fill_blank = PatternFill(start_color="F8F9FA", end_color="F8F9FA", fill_type="solid")
-    fill_even_row = PatternFill(start_color="F7F9FC", end_color="F7F9FC", fill_type="solid")
-
-    thin_border = Border(
-        left=Side(style="thin", color="DCE4EE"),
-        right=Side(style="thin", color="DCE4EE"),
-        top=Side(style="thin", color="DCE4EE"),
-        bottom=Side(style="thin", color="DCE4EE"),
+def batch_report_response(batch: Batch, filename: str, *, detailed: bool = False):
+    return StreamingResponse(
+        build_excel_file(batch, is_detailed_view=detailed),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
-    align_center = Alignment(horizontal="center", vertical="center")
-    align_left = Alignment(horizontal="left", vertical="center")
-    align_header = Alignment(horizontal="center", vertical="center", wrap_text=True)
-
-    # ================== HOJA: Respuestas Marcadas (P1-P140) ==================
-    ws_matriz = wb.active
-    ws_matriz.title = "Respuestas Marcadas (P1-P140)"
-
-    matriz_headers = ["N°", "Código", "Estudiante", "Nota Final", "Aciertos", "Errores", "En Blanco"]
-    for q in range(1, 141):
-        matriz_headers.append(f"P{q}")
-
-    ws_matriz.append(matriz_headers)
-    for col_idx in range(1, len(matriz_headers) + 1):
-        cell = ws_matriz.cell(row=1, column=col_idx)
-        cell.font = font_header
-        cell.fill = fill_header_navy if col_idx <= 7 else fill_header_blue
-        cell.alignment = align_header
-        cell.border = thin_border
-
-    # Fila 2: Clave Oficial
-    row_clave = ["", "", "CLAVE OFICIAL", "", len(key), "", ""]
-    for q in range(1, 141):
-        row_clave.append(key.get(q, "-").strip().upper() or "-")
-    ws_matriz.append(row_clave)
-    for col_idx in range(1, len(row_clave) + 1):
-        cell = ws_matriz.cell(row=2, column=col_idx)
-        cell.border = thin_border
-        cell.alignment = align_center
-        cell.font = font_bold
-        if col_idx == 3:
-            cell.alignment = align_left
-            cell.fill = fill_clave
-        elif col_idx > 7:
-            cell.fill = fill_clave_q
-
-    student_start_row = 3
-    correct_counts_per_q = {q: 0 for q in range(1, 141)}
-
-    for idx, sheet in enumerate(approved, 1):
-        student_display = f"{sheet.student_code} - {sheet.student_name}".strip(" - ") if (sheet.student_code or sheet.student_name) else ""
-        row_student = [
-            idx,
-            sheet.student_code,
-            sheet.student_name or student_display,
-            round(sheet.score, 4),
-            sheet.correct_count,
-            sheet.incorrect_count,
-            sheet.blank_count,
-        ]
-
-        ans_map = {a.question: a for a in sheet.answers}
-        for q in range(1, 141):
-            ans = ans_map.get(q)
-            user_ans = (ans.answer if ans else "") or ""
-            row_student.append(user_ans if user_ans else "-")
-
-        ws_matriz.append(row_student)
-        curr_row = student_start_row + idx - 1
-        is_even = (idx % 2 == 0)
-
-        for col_idx in range(1, 8):
-            cell = ws_matriz.cell(row=curr_row, column=col_idx)
-            cell.border = thin_border
-            cell.alignment = align_left if col_idx == 3 else align_center
-            if is_even:
-                cell.fill = fill_even_row
-
-        score_cell = ws_matriz.cell(row=curr_row, column=4)
-        score_cell.number_format = '0.00'
-        score_cell.font = font_bold
-
-        for q in range(1, 141):
-            col_idx = 7 + q
-            cell = ws_matriz.cell(row=curr_row, column=col_idx)
-            cell.border = thin_border
-            cell.alignment = align_center
-
-            ans = ans_map.get(q)
-            user_ans = (ans.answer if ans else "").strip().upper() if ans else ""
-            correct_ans = key.get(q, "").strip().upper()
-
-            if not user_ans or (ans and ans.state == "blank"):
-                cell.value = "-"
-                cell.fill = fill_blank
-                cell.font = font_gray
-            elif not correct_ans:
-                cell.value = user_ans
-                cell.font = font_gray
-            elif user_ans == "DOBLE" or (ans and ans.state == "multiple") or len(user_ans) > 1:
-                cell.value = user_ans
-                cell.fill = fill_incorrect
-                cell.font = font_incorrect
-            elif correct_ans and user_ans == correct_ans:
-                cell.value = user_ans
-                cell.fill = fill_correct
-                cell.font = font_correct
-                correct_counts_per_q[q] += 1
-            else:
-                cell.value = user_ans
-                cell.fill = fill_incorrect
-                cell.font = font_incorrect
-
-    # Filas estadísticas
-    total_students = len(approved)
-    stat_row_aciertos = ["", "", "TOTAL ACIERTOS", "", "", "", ""]
-    stat_row_porcentaje = ["", "", "% ÉXITO", "", "", "", ""]
-    for q in range(1, 141):
-        c = correct_counts_per_q[q]
-        stat_row_aciertos.append(c)
-        pct = (c / total_students) if total_students > 0 else 0.0
-        stat_row_porcentaje.append(round(pct * 100, 1))
-
-    ws_matriz.append(stat_row_aciertos)
-    row_aciertos_num = student_start_row + total_students
-    for col_idx in range(1, len(stat_row_aciertos) + 1):
-        cell = ws_matriz.cell(row=row_aciertos_num, column=col_idx)
-        cell.border = thin_border
-        cell.alignment = align_left if col_idx == 3 else align_center
-        cell.font = font_bold
-        if col_idx == 3 or col_idx > 7:
-            cell.fill = fill_clave_q
-
-    ws_matriz.append(stat_row_porcentaje)
-    row_pct_num = row_aciertos_num + 1
-    for col_idx in range(1, len(stat_row_porcentaje) + 1):
-        cell = ws_matriz.cell(row=row_pct_num, column=col_idx)
-        cell.border = thin_border
-        cell.alignment = align_left if col_idx == 3 else align_center
-        cell.font = font_bold
-        if col_idx > 7:
-            cell.number_format = '0.0"%"'
-            cell.fill = fill_clave
-
-    ws_matriz.column_dimensions["A"].width = 6
-    ws_matriz.column_dimensions["B"].width = 15
-    ws_matriz.column_dimensions["C"].width = 34
-    ws_matriz.column_dimensions["D"].width = 12
-    ws_matriz.column_dimensions["E"].width = 10
-    ws_matriz.column_dimensions["F"].width = 10
-    ws_matriz.column_dimensions["G"].width = 10
-    for q in range(1, 141):
-        ws_matriz.column_dimensions[get_column_letter(7 + q)].width = 5.2
-
-    ws_matriz.freeze_panes = "H3"
-
-    # ================== HOJA: Resumen ==================
-    ws_resumen = wb.create_sheet(title="Resumen")
-    resumen_headers = [
-        "N°", "Código", "Estudiante", "Correctas", "Incorrectas",
-        "En Blanco", "Nota Final", "Estado de revisión"
-    ]
-    ws_resumen.append(resumen_headers)
-    for col_idx, _ in enumerate(resumen_headers, 1):
-        cell = ws_resumen.cell(row=1, column=col_idx)
-        cell.font = font_header
-        cell.fill = fill_header_blue
-        cell.alignment = align_header
-        cell.border = thin_border
-
-    for idx, sheet in enumerate(approved, 1):
-        student_display = f"{sheet.student_code} - {sheet.student_name}".strip(" - ") if (sheet.student_code or sheet.student_name) else ""
-        row_data = [
-            idx,
-            sheet.student_code,
-            sheet.student_name or student_display,
-            sheet.correct_count,
-            sheet.incorrect_count,
-            sheet.blank_count,
-            round(sheet.score, 4),
-            "Revisión aprobada",
-        ]
-        ws_resumen.append(row_data)
-        row_num = idx + 1
-        for col_idx in range(1, len(row_data) + 1):
-            cell = ws_resumen.cell(row=row_num, column=col_idx)
-            cell.border = thin_border
-            cell.alignment = align_left if col_idx == 3 else align_center
-            if idx % 2 == 0:
-                cell.fill = fill_even_row
-        nota_cell = ws_resumen.cell(row=row_num, column=7)
-        nota_cell.number_format = '0.00'
-        estado_cell = ws_resumen.cell(row=row_num, column=8)
-        nota_cell.font = font_bold
-        estado_cell.fill = fill_correct
-        estado_cell.font = font_correct
-
-    for col_idx, header in enumerate(resumen_headers, 1):
-        max_len = len(header)
-        for row in ws_resumen.iter_rows(min_row=2, min_col=col_idx, max_col=col_idx):
-            for cell in row:
-                if cell.value is not None:
-                    max_len = max(max_len, len(str(cell.value)))
-        ws_resumen.column_dimensions[ws_resumen.cell(row=1, column=col_idx).column_letter].width = min(max_len + 4, 40)
-
-    # ================== HOJA: Detalle por Pregunta ==================
-    ws_detalle = wb.create_sheet(title="Detalle por Pregunta")
-    detalle_headers = [
-        "Archivo", "Página", "Código Estudiante", "Estudiante",
-        "Pregunta", "Clave", "Respuesta", "Resultado", "Puntos",
-        "Nota Examen", "Estado", "Confianza"
-    ]
-    ws_detalle.append(detalle_headers)
-    for col_idx, _ in enumerate(detalle_headers, 1):
-        cell = ws_detalle.cell(row=1, column=col_idx)
-        cell.font = font_header
-        cell.fill = fill_header_blue
-        cell.alignment = align_header
-        cell.border = thin_border
-
-    detail_row_num = 2
-    for sheet in approved:
-        student_display = f"{sheet.student_code} - {sheet.student_name}".strip(" - ") if (sheet.student_code or sheet.student_name) else ""
-        for answer in sheet.answers:
-            q = answer.question
-            correct_ans = key.get(q, "").strip().upper()
-            user_ans = (answer.answer or "").strip().upper()
-            if not correct_ans:
-                res = "SIN_CLAVE"
-                pts = 0.0
-            elif not user_ans or answer.state == "blank":
-                res = "BLANCO"
-                pts = 0.0
-            elif answer.state in ("ok", "manual") and user_ans == correct_ans:
-                res = "CORRECTA"
-                pts = 1.0
-            else:
-                res = "INCORRECTA"
-                pts = -0.01
-            row_data = [
-                sheet.source_name,
-                sheet.page_number or "",
-                sheet.student_code,
-                sheet.student_name or student_display,
-                q,
-                correct_ans,
-                user_ans,
-                res,
-                pts,
-                round(sheet.score, 4),
-                answer.state,
-                answer.confidence,
-            ]
-            ws_detalle.append(row_data)
-            for col_idx in range(1, len(row_data) + 1):
-                cell = ws_detalle.cell(row=detail_row_num, column=col_idx)
-                cell.border = thin_border
-                cell.alignment = align_center
-            res_cell = ws_detalle.cell(row=detail_row_num, column=8)
-            if res == "CORRECTA":
-                res_cell.fill = fill_correct
-                res_cell.font = font_correct
-            elif res == "INCORRECTA":
-                res_cell.fill = fill_incorrect
-                res_cell.font = font_incorrect
-            detail_row_num += 1
-
-    for col_idx, header in enumerate(detalle_headers, 1):
-        max_len = len(header)
-        for row in ws_detalle.iter_rows(min_row=2, min_col=col_idx, max_col=col_idx):
-            for cell in row:
-                if cell.value is not None:
-                    max_len = max(max_len, len(str(cell.value)))
-        ws_detalle.column_dimensions[ws_detalle.cell(row=1, column=col_idx).column_letter].width = min(max_len + 4, 40)
-
-    if is_detailed_view:
-        wb.active = ws_matriz
-        wb._sheets = [ws_matriz, ws_resumen, ws_detalle]
-    else:
-        wb.active = ws_resumen
-        wb._sheets = [ws_resumen, ws_matriz, ws_detalle]
-
-    output = io.BytesIO()
-    meta = wb.create_sheet("Identificación")
-    for label,value in [("Evaluación",batch.title),("Tipo",batch.exam_type),("Versión de clave",batch.version),
-                        ("Docente",batch.owner_id),("Lote",batch.id)]:
-        meta.append([label,value])
-    meta.column_dimensions["A"].width = 24
-    meta.column_dimensions["B"].width = 46
-    for page in wb:
-        for row in page:
-            for cell in row:
-                if cell.data_type=="f":
-                    cell.data_type="s"
-    wb.save(output)
-    output.seek(0)
-    return output
 
 
 @teacher_api.get("/api/batches/{batch_id}/export.xlsx")
-def export_xlsx(batch_id: str,user=Depends(require_teacher)):
-    batch = load(batch_id,owner=user["id"])
-    output = build_excel_file(batch, is_detailed_view=False)
-    return StreamingResponse(
-        output,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": "attachment; filename=resultados-omr.xlsx"},
-    )
+def export_xlsx(batch_id: str, user=Depends(require_teacher)):
+    batch = load(batch_id, owner=user["id"])
+    return batch_report_response(batch, "resultados-omr.xlsx")
 
 
 @teacher_api.get("/api/batches/{batch_id}/export-detailed.xlsx")
-def export_detailed_xlsx(batch_id: str,user=Depends(require_teacher)):
-    batch = load(batch_id,owner=user["id"])
-    output = build_excel_file(batch, is_detailed_view=True)
-    return StreamingResponse(
-        output,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": "attachment; filename=respuestas-detalladas-omr.xlsx"},
-    )
+def export_detailed_xlsx(batch_id: str, user=Depends(require_teacher)):
+    batch = load(batch_id, owner=user["id"])
+    return batch_report_response(batch, "respuestas-detalladas-omr.xlsx", detailed=True)
 
 
 @teacher_api.get("/api/batches/{batch_id}/results")

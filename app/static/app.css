@@ -380,12 +380,6 @@ button,select { font:inherit; } button { border:0; border-radius:7px; background
   color: var(--green);
   border: 1px solid #b3e3c8;
 }
-.student-manage-btn {
-  font-size: 12px;
-  padding: 6px 12px;
-  border-radius: 6px;
-  white-space: nowrap;
-}
 
 /* Estudiante asignado en la lista lateral de hojas */
 .sheet-student-sub {
@@ -426,18 +420,6 @@ button,select { font:inherit; } button { border:0; border-radius:7px; background
   background: #fff;
   box-shadow: 0 0 0 3px rgba(20, 104, 201, 0.15);
 }
-.hint-small {
-  display: block;
-  margin-top: 6px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.hint-small code {
-  background: #eaf1fa;
-  padding: 1px 4px;
-  border-radius: 4px;
-  color: var(--blue);
-}
 
 /* Encabezado y botón de clave al inicio */
 .start-header-row {
@@ -446,23 +428,6 @@ button,select { font:inherit; } button { border:0; border-radius:7px; background
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-}
-.answer-key-btn {
-  background: #f0f7ff;
-  border: 1.5px solid #99c2ec;
-  color: #10529e;
-  padding: 8px 14px;
-  font-size: 12.5px;
-  font-weight: 750;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  box-shadow: 0 1px 3px rgba(16, 42, 67, 0.06);
-}
-.answer-key-btn:hover {
-  background: #e1effe;
-  border-color: var(--blue);
-  color: var(--blue);
 }
 .key-status-banner {
   margin: 12px 0 16px;
@@ -505,11 +470,6 @@ button,select { font:inherit; } button { border:0; border-radius:7px; background
   font-size: 11px;
   padding: 5px 8px;
 }
-.key-chip-btn {
-  font-size: 11px;
-  padding: 5px 8px;
-  border-radius: 6px;
-}
 
 /* Estadísticas de Calificación / Nota en el visor */
 .stat-box.stat-score {
@@ -524,23 +484,6 @@ button,select { font:inherit; } button { border:0; border-radius:7px; background
   font-weight: 900;
   color: #15803d;
   transition: color 0.2s;
-}
-.stat-box.stat-score.score-high {
-  background: #f0fdf4;
-  border-color: #86efac;
-  color: #166534;
-}
-.stat-box.stat-score.score-high .stat-count {
-  color: #15803d;
-}
-.stat-box.stat-score.score-low {
-  background: #fef2f2;
-  border-color: #fca5a5;
-  color: #991b1b;
-  box-shadow: 0 1px 3px rgba(185, 28, 28, 0.08);
-}
-.stat-box.stat-score.score-low .stat-count {
-  color: #dc2626;
 }
 .stat-box.stat-correct {
   background: #f0fdf4;
@@ -566,16 +509,6 @@ button,select { font:inherit; } button { border:0; border-radius:7px; background
   border-radius: 10px;
   border: 1px solid #bbf7d0;
   margin-top: 3px;
-}
-.sheet-score-pill.score-high {
-  background: #dcfce7;
-  color: #166534;
-  border-color: #86efac;
-}
-.sheet-score-pill.score-low {
-  background: #fce4ec;
-  color: #b52a10;
-  border-color: #f5a3a3;
 }
 
 /* Modal de Clave de Respuestas (140 preguntas) */
@@ -943,20 +876,5 @@ button,select { font:inherit; } button { border:0; border-radius:7px; background
   font-size: 12px;
   letter-spacing: 0.01em;
   font-variant-numeric: tabular-nums;
-}
-.score-pill.score-high {
-  background: #d9f2e6;
-  color: #0d6130;
-  border: 1px solid #a0dab5;
-}
-.score-pill.score-mid {
-  background: #fef3cd;
-  color: #856404;
-  border: 1px solid #f0d865;
-}
-.score-pill.score-low {
-  background: #fce4ec;
-  color: #b52a10;
-  border: 1px solid #f5a3a3;
 }
 

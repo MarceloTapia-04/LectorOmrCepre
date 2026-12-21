@@ -75,7 +75,6 @@ async function teacherHome() {
 
 async function activateBatch(batch) {
   state.batch = batch;
-  state.answerKey = batch.key;
   state.students = [];
   if (!await loadStudents()) message("#viewer-status", "No se pudo cargar la asignación. Vuelva a abrir el lote.");
   message('#active-type', batch.title + ' · ' + batch.exam_type + ' · clave v' + batch.version);

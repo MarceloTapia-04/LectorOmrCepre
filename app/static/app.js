@@ -6,8 +6,7 @@ const state = {
   grid: true,
   students: [],
   filteredStudents: [],
-  highlightedStudentIndex: -1,
-  answerKey: {}
+  highlightedStudentIndex: -1
 };
 const canvas = $('#canvas');
 const ctx = canvas.getContext('2d');
@@ -132,20 +131,14 @@ $('#upload').addEventListener('click', async () => {
 
 function renderBatch() {
   const sheets = state.batch.sheets;
-  const approved = sheets.filter((sheet) => sheet.status === 'approved').length;
-  $('#batch-summary').textContent = `${approved}/${sheets.length} aprobadas`;
-  $('#export').disabled = approved === 0;
-  const exportDetailedBtn = $('#export-detailed');
-  if (exportDetailedBtn) exportDetailedBtn.disabled = approved === 0;
-  const resultsExportDetailedBtn = $('#btn-results-export-detailed');
-  if (resultsExportDetailedBtn) resultsExportDetailedBtn.disabled = approved === 0;
+  const approved = sheets.filter(sheet => sheet.status === 'approved');
+  $('#batch-summary').textContent = `${approved.length}/${sheets.length} aprobadas`;
+  for (const [button] of batchExports) button.disabled = approved.length === 0;
   $('#sheet-list').replaceChildren(...sheets.map((sheet, index) => {
     const item = document.createElement('li');
     const button = document.createElement('button');
     button.className = `sheet ${state.current?.id === sheet.id ? 'active' : ''}`;
-    const marked = (sheet.counts.ok || 0) + (sheet.counts.manual || 0);
-    const blank = sheet.counts.blank || 0;
-    const multiple = (sheet.counts.multiple || 0) + (sheet.counts.uncertain || 0);
+    const { marked, blank, multiple, uncertain } = sheet.counts;
     const studentInfo = sheet.student ? `<span class="sheet-student-sub" title="${escapeHtml(sheet.student)}">👤 ${escapeHtml(sheet.student)}</span>` : '';
     const scoreInfo = (sheet.score !== undefined && (sheet.status === 'approved' || sheet.score !== 0))
       ? `<span class="sheet-score-pill" title="Nota del examen: ${sheet.score.toFixed(2)} pts">🎯 Nota: ${sheet.score.toFixed(2)} pts</span>`
@@ -155,67 +148,29 @@ function renderBatch() {
       ${studentInfo}
       ${scoreInfo}
       <span class="sheet-meta">
-        <span>${marked} marcadas · ${blank} vacías · ${multiple} doble</span>
+        <span>${marked} marcadas · ${blank} vacías · ${multiple + uncertain} doble</span>
         <span class="tag ${sheet.status}">${sheet.status === 'approved' ? 'aprobada' : 'revisar'}</span>
       </span>
     `;
     button.onclick = () => openSheet(sheet.id);
     item.append(button); return item;
   }));
-  renderResultsTable();
+  renderResultsTable(approved);
 }
 
 function escapeHtml(value) { const div = document.createElement('div'); div.textContent = value; return div.innerHTML; }
 
 function updateExamStats() {
-  if (!state.current?.answers) return;
-  let marked = 0, blank = 0, multiple = 0;
-  let correct = 0, incorrect = 0, calculatedScore = 0;
-  const key = state.answerKey || {};
-  const hasKey = Object.keys(key).length > 0;
-
-  for (const a of state.current.answers) {
-    const q = a.question;
-    const ansVal = (a.answer || '').trim().toUpperCase();
-    const correctAns = (key[q] || '').trim().toUpperCase();
-
-    if (a.state === 'multiple') multiple++;
-    else if (a.state === 'blank') blank++;
-    else marked++;
-
-    if (hasKey && correctAns) {
-      if (!ansVal || a.state === 'blank') {
-        // En blanco: 0 puntos
-      } else if ((a.state === 'ok' || a.state === 'manual') && ansVal === correctAns) {
-        correct++;
-        calculatedScore += 1.0;
-      } else {
-        incorrect++;
-        calculatedScore -= 0.01;
-      }
-    }
-  }
-
-  const finalScore = state.current.score !== undefined ? state.current.score : calculatedScore;
-  const finalCorrect = state.current.correct_count !== undefined ? state.current.correct_count : correct;
-  const finalIncorrect = state.current.incorrect_count !== undefined ? state.current.incorrect_count : incorrect;
-
-  const elScore = $('#stat-score-count');
-  const elCorrect = $('#stat-correct-count');
-  const elIncorrect = $('#stat-incorrect-count');
-  const elMarked = $('#stat-marked-count');
-  const elBlank = $('#stat-blank-count');
-  const elMultiple = $('#stat-multiple-count');
-
-  if (elScore) elScore.textContent = finalScore.toFixed(2);
-  if (elCorrect) elCorrect.textContent = finalCorrect;
-  if (elIncorrect) elIncorrect.textContent = finalIncorrect;
-  if (elMarked) elMarked.textContent = marked;
-  if (elBlank) elBlank.textContent = blank;
-  if (elMultiple) elMultiple.textContent = multiple;
-
-  const multBox = document.querySelector('.stat-box.stat-multiple');
-  if (multBox) multBox.classList.toggle('has-alert', multiple > 0);
+  const sheet = state.current;
+  if (!sheet?.answers) return;
+  const { blank, multiple } = sheet.counts;
+  message('#stat-score-count', sheet.score.toFixed(2));
+  message('#stat-correct-count', sheet.correct_count);
+  message('#stat-incorrect-count', sheet.incorrect_count);
+  message('#stat-marked-count', sheet.answers.length - blank - multiple);
+  message('#stat-blank-count', blank);
+  message('#stat-multiple-count', multiple);
+  $('.stat-box.stat-multiple').classList.toggle('has-alert', multiple > 0);
 }
 
 function updateApproveButton() {
@@ -347,24 +302,18 @@ $('#approve').addEventListener('click', async () => {
     const target = state.batch.sheets.find((sheet) => sheet.id === state.current.id);
     Object.assign(target, state.current);
     renderBatch();
-    renderResultsTable();
     updateApproveButton();
     message('#viewer-status', 'Hoja aprobada. Puede continuar con la siguiente.');
   } catch (error) { message('#viewer-status', error.message); }
 });
-$('#export').addEventListener('click', () => { window.location.href = `/api/batches/${state.batch.id}/export.xlsx`; });
-const exportDetailedBtn = $('#export-detailed');
-if (exportDetailedBtn) {
-  exportDetailedBtn.addEventListener('click', () => {
-    if (!state.batch) return;
-    window.location.href = `/api/batches/${state.batch.id}/export-detailed.xlsx`;
-  });
-}
-const btnResultsExportDetailed = $('#btn-results-export-detailed');
-if (btnResultsExportDetailed) {
-  btnResultsExportDetailed.addEventListener('click', () => {
-    if (!state.batch) return;
-    window.location.href = `/api/batches/${state.batch.id}/export-detailed.xlsx`;
+const batchExports = [
+  [$('#export'), 'export.xlsx'],
+  [$('#export-detailed'), 'export-detailed.xlsx'],
+  [$('#btn-results-export-detailed'), 'export-detailed.xlsx']
+];
+for (const [button, file] of batchExports) {
+  button.addEventListener('click', () => {
+    if (state.batch) window.location.href = `/api/batches/${state.batch.id}/${file}`;
   });
 }
 
@@ -835,7 +784,6 @@ async function assignStudentToCurrentSheet(label, studentId = null) {
 
     syncStudentCombobox();
     renderBatch();
-    renderResultsTable();
     message('#viewer-status', res.student ? `Estudiante asignado: ${res.student}` : 'Asignación de estudiante quitada.');
   } catch (err) {
     alert(err.message);
@@ -1057,30 +1005,26 @@ function showAdminType() {
   picker.onchange();
 }
 
-async function loadExamTypes(isAdmin) {
-  const select = isAdmin ? adminType : teacherType;
+async function loadAdminExamTypes() {
   try {
     exams = await request('/api/exam-types');
     const options = exams.map(exam => new Option(exam.code + ' · ' + exam.name, exam.code));
-    select.replaceChildren(...options);
-    select.disabled = false;
-    if (isAdmin) {
-      showAdminType();
-      btnOpenAnswerKey.disabled = false;
-      $('#save-name').disabled = false;
-    } else {
-      select.value = exams.find(exam => exam.count)?.code || exams[0].code;
-      updateStartKeyBanner();
-    }
+    adminType.replaceChildren(...options);
+    adminType.disabled = false;
+    showAdminType();
+    btnOpenAnswerKey.disabled = false;
+    $('#save-name').disabled = false;
   } catch (error) {
-    message(isAdmin ? '#admin-status' : '#start-key-status-text', error.message);
+    message('#admin-status', error.message);
   }
 }
 
 function updateStartKeyBanner() {
-  const ready = !!teacherEvaluation()?.active && !!teacherEvaluation()?.keys[teacherType.value];
+  const evaluation = teacherEvaluation();
+  const version = evaluation?.keys[teacherType.value];
+  const ready = !!(evaluation?.active && version);
   startKeyBanner.classList.toggle('has-key', ready);
-  startKeyStatusText.textContent = ready ? 'Clave publicada · versión ' + teacherEvaluation().keys[teacherType.value] : !teacherType.value ? 'Sin tipos disponibles. Consulte sus asignaciones con el administrador.' :
+  startKeyStatusText.textContent = ready ? 'Clave publicada · versión ' + version : !teacherType.value ? 'Sin tipos disponibles. Consulte sus asignaciones con el administrador.' :
     'Clave pendiente de publicación.';
   $('#upload').disabled = !ready || !$('#files').files.length || teacherType.disabled;
 }
@@ -1377,24 +1321,11 @@ const resultsPanel = $('#results-panel');
 const resultsTbody = $('#results-tbody');
 const resultsCount = $('#results-count');
 
-async function renderResultsTable() {
-  if (!state.batch || !resultsPanel || !resultsTbody) return;
+function renderResultsTable(approved) {
+  resultsPanel.hidden = approved.length === 0;
+  if (resultsPanel.hidden) return;
 
-  const approved = state.batch.sheets.filter((s) => s.status === 'approved');
-  if (approved.length === 0) {
-    resultsPanel.hidden = true;
-    return;
-  }
-
-  resultsPanel.hidden = false;
-  if (resultsCount) {
-    resultsCount.textContent = `${approved.length} aprobado${approved.length !== 1 ? 's' : ''}`;
-  }
-  const resultsExportDetailedBtn = $('#btn-results-export-detailed');
-  if (resultsExportDetailedBtn) {
-    resultsExportDetailedBtn.disabled = approved.length === 0;
-  }
-
+  resultsCount.textContent = `${approved.length} aprobado${approved.length !== 1 ? 's' : ''}`;
   resultsTbody.innerHTML = '';
   approved.forEach((sheet, idx) => {
     const tr = document.createElement('tr');

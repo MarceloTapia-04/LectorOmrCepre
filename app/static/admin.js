@@ -156,7 +156,7 @@ async function refreshDashboard() {
   message('#admin-notice', '');
   try {
     const [summary, rosterLoaded] = await Promise.all([
-      request('/api/admin/summary'), loadStudents(), loadExamTypes(true)
+      request('/api/admin/summary'), loadStudents(), loadAdminExamTypes()
     ]);
     dashboard = summary;
     if (!rosterLoaded || !exams.length) throw new Error('No se pudieron cargar todos los datos.');
