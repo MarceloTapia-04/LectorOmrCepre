@@ -44,6 +44,8 @@ La [guía de demostración](documentacion/demostracion/Guia.md) incluye una fich
 
 ## Pruebas y verificación continua
 
+El [informe de la fase 4.4](documentacion/Pruebas.md) incluye los escaneos de control, los tiempos por lote, las incidencias y las comprobaciones de recuperación.
+
 Instala MySQL 8 con `mysqld`, `mysqldump` y `mysql`. Las pruebas usan un servidor temporal en un puerto independiente con cuentas de prueba y la ficha oficial. La restauración utiliza otra base temporal. Los datos de la instalación permanecen intactos.
 
 ```powershell
