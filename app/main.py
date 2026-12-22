@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from app import admin, auth, roster
 from app import workflow as flow
 from app.batch_report import build_excel_file
+from app.grading import grade_answer
 from app.grid import CANVAS_H, CANVAS_W, OPTIONS, center, detect_grid
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
@@ -176,40 +177,16 @@ def exam_by_code(code: str):
 
 
 def grade_sheet(sheet: Sheet, key: dict[int, str]) -> None:
-    if not key:
-        sheet.score = 0.0
-        sheet.correct_count = 0
-        sheet.incorrect_count = 0
-        sheet.blank_count = len([a for a in sheet.answers if not a.answer or a.state == "blank"])
-        return
-
-    correct = 0
-    incorrect = 0
-    blank = 0
+    counts = {"CORRECTA": 0, "INCORRECTA": 0, "BLANCO": 0, "SIN_CLAVE": 0}
     points = 0.0
+    for answer in sheet.answers:
+        result, value = grade_answer(answer, key.get(answer.question, ""))
+        counts[result] += 1
+        points += value
 
-    for ans in sheet.answers:
-        q = ans.question
-        correct_ans = key.get(q, "").strip().upper()
-        user_ans = (ans.answer or "").strip().upper()
-
-        if not correct_ans:
-            continue
-
-        if not user_ans or ans.state == "blank":
-            blank += 1
-            # 0 puntos por respuesta en blanco
-        elif ans.state in ("ok", "manual") and user_ans == correct_ans:
-            correct += 1
-            points += 1.0
-        else:
-            # Respuesta incorrecta o doble marca: -0.01 puntos
-            incorrect += 1
-            points -= 0.01
-
-    sheet.correct_count = correct
-    sheet.incorrect_count = incorrect
-    sheet.blank_count = blank
+    sheet.correct_count = counts["CORRECTA"]
+    sheet.incorrect_count = counts["INCORRECTA"]
+    sheet.blank_count = counts["BLANCO"]
     sheet.score = round(points, 4)
 
 
@@ -725,9 +702,8 @@ def update_answers(sheet_id: str, request: AnswersUpdateRequest, user=Depends(re
 @teacher_api.post("/api/sheets/{sheet_id}/approve")
 def approve_sheet(sheet_id: str, request: Review, user=Depends(require_teacher)):
     batch, sheet = edit(sheet_id, request, user)
-    if not sheet.student_id or not any(
-        s["id"] == sheet.student_id
-        for s in flow.allowed_students(batch.evaluation, batch.exam_type, user["id"])
+    if not sheet.student_id or not flow.allowed_students(
+        batch.evaluation, batch.exam_type, user["id"], sheet.student_id
     ):
         raise HTTPException(400, "No se puede aprobar la hoja porque no tiene un estudiante asignado")
     if not request.confirmed and (
@@ -799,6 +775,11 @@ def get_students(evaluation: str="", kind: str="",user=Depends(auth.current_user
     return {"students":flow.allowed_students(evaluation,kind,user["id"])}
 
 
+@app.post("/api/students/preview", dependencies=[Depends(auth.administrator)])
+def preview_students(request: roster.StudentsUpdateRequest):
+    return roster.preview_roster(request)
+
+
 @app.post("/api/students", dependencies=[Depends(auth.administrator)])
 def update_students(request: roster.StudentsUpdateRequest):
     return roster.save_roster(request)
@@ -810,7 +791,7 @@ def assign_student(sheet_id: str, request: AssignStudentRequest,user=Depends(req
     selected = None
     query = (request.code or request.student or request.name).strip().casefold()
     if request.student_id is not None or query:
-        students = flow.allowed_students(batch.evaluation,batch.exam_type,user["id"])
+        students = flow.allowed_students(batch.evaluation, batch.exam_type, user["id"], request.student_id)
         if request.student_id is not None:
             matches = [s for s in students if s["id"] == request.student_id]
         else:

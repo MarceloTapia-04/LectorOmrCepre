@@ -200,18 +200,19 @@ def catalog(user=Depends(auth.current_user)):
     return [e for e in result if not teacher or e["assignments"]]
 
 
-def allowed_students(eid, kind, owner):
+def allowed_students(eid, kind, owner, student_id=None):
+    sql = (
+        roster.SELECT_ROWS
+        + " JOIN AsignacionAlumno aa ON aa.AlumnoId=a.AlumnoId "
+        "WHERE a.Activo=1 AND aa.EvaluacionId=? AND aa.CodigoTipo=? AND aa.DocenteId=?"
+    )
+    args = [eid, kind, owner]
+    if student_id is not None:
+        sql += " AND a.AlumnoId=?"
+        args.append(student_id)
     with transaction() as q:
-        ids = {
-            r["student"]
-            for r in q.rows(
-                "SELECT AlumnoId AS student FROM AsignacionAlumno WHERE EvaluacionId=? AND CodigoTipo=? AND DocenteId=?",
-                eid,
-                kind,
-                owner,
-            )
-        }
-    return [s for s in roster.get_roster()["students"] if s["id"] in ids]
+        rows = q.rows(sql + " ORDER BY a.AlumnoId", *args)
+    return roster.snapshot(rows)["students"]
 
 
 def check_batch(q, batch):

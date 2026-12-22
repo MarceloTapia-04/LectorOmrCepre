@@ -7,6 +7,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from app.grading import grade_answer
 
 _QUESTIONS = range(1, 141)
 _HEADER_FONT = Font(bold=True, color="FFFFFF", size=11)
@@ -99,16 +100,17 @@ def _write_matrix(page, approved, key):
             cell.alignment = _CENTER
             answer = answers.get(question)
             marked = (answer.answer or "").strip().upper() if answer else ""
-            if not marked or answer.state == "blank":
+            result, _ = grade_answer(answer, correct)
+            if result == "BLANCO" or (result == "SIN_CLAVE" and not marked):
                 cell.value = "-"
                 cell.fill = _BLANK_FILL
                 cell.font = _GRAY
                 continue
 
             cell.value = marked
-            if not correct:
+            if result == "SIN_CLAVE":
                 cell.font = _GRAY
-            elif answer.state != "multiple" and marked == correct and len(marked) == 1:
+            elif result == "CORRECTA":
                 cell.fill = _CORRECT_FILL
                 cell.font = _CORRECT
                 correct_counts[question] += 1
@@ -175,14 +177,7 @@ def _write_details(page, approved, key):
         for answer in sheet.answers:
             correct = key.get(answer.question, "").strip().upper()
             marked = (answer.answer or "").strip().upper()
-            if not correct:
-                result, points = "SIN_CLAVE", 0.0
-            elif not marked or answer.state == "blank":
-                result, points = "BLANCO", 0.0
-            elif answer.state in ("ok", "manual") and marked == correct:
-                result, points = "CORRECTA", 1.0
-            else:
-                result, points = "INCORRECTA", -0.01
+            result, points = grade_answer(answer, correct)
             _write_row(page, row, [
                 sheet.source_name, sheet.page_number or "", sheet.student_code, _student_name(sheet),
                 answer.question, correct, marked, result, points,

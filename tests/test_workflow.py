@@ -4,11 +4,10 @@ from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import re
 
-import pytest
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
-from app import main, auth, workflow
+from app import main, workflow
 
 ADMIN = dict(id=1, name="Administración", role="Administrador")
 TEACHER = dict(id=2, name="Docente", role="Docente")
@@ -27,17 +26,6 @@ def test_index_reloads_assets_when_the_application_changes():
             asset = client.get(url)
             assert asset.is_success
             assert url.endswith(sha256(asset.content).hexdigest()[:16])
-
-
-@pytest.fixture
-def setup(mysql_db):
-    user = ADMIN.copy()
-    main.app.dependency_overrides[auth.current_user] = lambda: user
-    try:
-        with TestClient(main.app) as client:
-            yield client, user
-    finally:
-        main.app.dependency_overrides.clear()
 
 
 def configure(c):

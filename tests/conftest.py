@@ -1,5 +1,6 @@
 """Pruebas de integración en un servidor MySQL temporal sin datos de la instalación."""
 
+import os
 import secrets
 import shutil
 import socket
@@ -11,11 +12,19 @@ import pymysql
 import pytest
 
 
+def mysql_tool(name):
+    tool = shutil.which(name) or f"C:/Program Files/MySQL/MySQL Server 8.0/bin/{name}.exe"
+    if not Path(tool).is_file():
+        message = f"Se necesita {name} de MySQL 8 para las pruebas aisladas"
+        if os.getenv("CI"):
+            pytest.fail(message)
+        pytest.skip(message)
+    return tool
+
+
 @pytest.fixture(scope="session")
 def mysql_server(tmp_path_factory):
-    exe = shutil.which("mysqld") or "C:/Program Files/MySQL/MySQL Server 8.0/bin/mysqld.exe"
-    if not Path(exe).exists():
-        pytest.skip("Se necesita mysqld de MySQL 8 para las pruebas aisladas")
+    exe = mysql_tool("mysqld")
     folder = tmp_path_factory.mktemp("omr_mysql")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -25,11 +34,15 @@ def mysql_server(tmp_path_factory):
         "--no-defaults",
         f"--datadir={folder}/db",
         "--mysqlx=OFF",
+        "--lower-case-table-names=1",
         "--bind-address=127.0.0.1",
         f"--port={port}",
         "--innodb-buffer-pool-size=64M",
         f"--log-error={folder}/server.log",
     ]
+    if os.name != "nt":
+        args.extend([f"--socket={folder}/mysql.sock", f"--pid-file={folder}/server.pid",
+                     f"--secure-file-priv={folder}"])
     password = secrets.token_hex(24)
     client_password = secrets.token_hex(24)
     init = folder / "init.sql"
@@ -56,7 +69,15 @@ def mysql_server(tmp_path_factory):
         else:
             pytest.fail("MySQL temporal no responde")
         init.unlink()
-        yield conn, port, client_password
+        config = folder / "client.cnf"
+        config.write_text(
+            f"[client]\nhost=127.0.0.1\nprotocol=tcp\nport={port}\nuser=root\npassword={password}\n",
+            encoding="ascii",
+        )
+        try:
+            yield conn, port, client_password, config
+        finally:
+            config.unlink()
     finally:
         if proc.poll() is None:
             if "conn" in locals() and conn.open:
@@ -68,7 +89,7 @@ def mysql_server(tmp_path_factory):
 
 @pytest.fixture
 def mysql_db(mysql_server, monkeypatch):
-    conn, port, password = mysql_server
+    conn, port, password, _ = mysql_server
     name = "test_" + secrets.token_hex(6)
     with conn.cursor() as cur:
         for file in ["EsquemaLectorOMR", "FlujoOMR", "AreasAdmision", "PermisosFlujoOMR"]:
@@ -92,3 +113,19 @@ def mysql_db(mysql_server, monkeypatch):
 
     monkeypatch.setenv("OMR_DB_PASSWORD", password)
     monkeypatch.setattr(pymysql, "connect", isolated)
+    return name
+
+
+@pytest.fixture
+def setup(mysql_db):
+    from fastapi.testclient import TestClient
+
+    from app import auth, main
+
+    user = dict(id=1, name="Administración", role="Administrador")
+    main.app.dependency_overrides[auth.current_user] = lambda: user
+    try:
+        with TestClient(main.app) as client:
+            yield client, user
+    finally:
+        main.app.dependency_overrides.clear()

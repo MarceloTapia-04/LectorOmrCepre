@@ -401,6 +401,24 @@ button,select { font:inherit; } button { border:0; border-radius:7px; background
   display: flex;
   flex-direction: column;
 }
+#modal-students .modal-card { max-width: 820px; }
+#modal-students .modal-actions { flex-shrink: 0; flex-wrap: wrap; }
+#modal-students .modal-footer { gap: 12px; }
+#students-preview h3 { margin: 0; }
+#students-errors, #students-warning {
+  padding: 12px 16px 12px 32px;
+  background: #fff4e5;
+  border-left: 4px solid #c36713;
+  color: #843c0d;
+  overflow-wrap: anywhere;
+}
+#students-warning { padding-left: 14px; }
+#students-errors { max-height: 150px; overflow-y: auto; }
+#students-changes { max-height: 43vh; border: 1px solid var(--line); border-radius: 8px; }
+#students-changes td { overflow-wrap: anywhere; }
+#students-changes td:first-child { white-space: nowrap; font-weight: 650; }
+#students-changes tr[data-action="deactivate"] { color: #843c0d; background: #fff4e5; }
+#students-changes tr[data-action="add"] td:first-child { color: var(--green); }
 .students-textarea {
   width: 100%;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;

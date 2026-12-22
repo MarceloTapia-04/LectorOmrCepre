@@ -891,6 +891,60 @@ const btnCancelStudents = $('#modal-students-cancel');
 const btnSaveStudents = $('#modal-students-save');
 const studentsTextarea = $('#students-textarea');
 const studentsSaveStatus = $('#students-save-status');
+const studentsErrors = $('#students-errors');
+let rosterDraft = null;
+let editorVersion;
+
+function editRosterDraft() {
+  rosterDraft = null;
+  studentsErrors.hidden = true;
+  studentsSaveStatus.textContent = '';
+  $('#students-editor').hidden = false;
+  $('#students-preview').hidden = true;
+  btnCancelStudents.textContent = 'Cerrar';
+  btnSaveStudents.textContent = 'Revisar cambios';
+  studentsTextarea.focus();
+}
+
+function showRosterPreview(preview, draft) {
+  if (preview.errors.length) {
+    studentsErrors.replaceChildren(...preview.errors.map(text => {
+      const item = document.createElement('li');
+      item.textContent = text;
+      return item;
+    }));
+    studentsErrors.hidden = false;
+    studentsErrors.scrollIntoView({block: 'nearest'});
+    studentsSaveStatus.textContent = 'Corrija las filas indicadas y vuelva a revisar.';
+    return;
+  }
+  if (!preview.changes.length) {
+    studentsSaveStatus.textContent = 'El padrón ya está actualizado.';
+    return;
+  }
+
+  const labels = { add: 'Alta', update: 'Cambio', reactivate: 'Reactivación', deactivate: 'Baja' };
+  const counts = { add: 0, update: 0, reactivate: 0, deactivate: 0 };
+  const changes = preview.changes.sort((a, b) => Number(b.action === 'deactivate') - Number(a.action === 'deactivate'));
+  const rows = changes.map(change => {
+    counts[change.action]++;
+    return [labels[change.action], change.dni || change.code, change.name, change.career || 'Pendiente'];
+  });
+  renderTable('#students-changes', ['Acción', 'DNI', 'Estudiante', 'Carrera'], rows);
+  const table = $('#students-changes');
+  table.querySelectorAll('tbody tr').forEach((row, i) => row.dataset.action = changes[i].action);
+  table.scrollTop = 0;
+  message('#students-summary', `Altas (${counts.add}) · Cambios (${counts.update}) · Reactivaciones (${counts.reactivate}) · Bajas (${counts.deactivate})`);
+  const warning = $('#students-warning');
+  warning.hidden = !counts.deactivate;
+  warning.textContent = 'Los estudiantes con baja quedarán inactivos porque faltan en la lista. Revise sus nombres antes de confirmar.';
+  rosterDraft = draft;
+  $('#students-editor').hidden = true;
+  $('#students-preview').hidden = false;
+  modalStudents.querySelector('.modal-body').scrollTop = 0;
+  btnCancelStudents.textContent = 'Volver a editar';
+  btnSaveStudents.textContent = 'Confirmar y guardar';
+}
 
 if (btnManageStudents) {
   btnManageStudents.addEventListener('click', async () => {
@@ -913,48 +967,55 @@ if (btnManageStudents) {
       item.textContent = career.name + ' · ' + career.exam_type;
       return item;
     }));
-    if (studentsSaveStatus) studentsSaveStatus.textContent = '';
+    editorVersion = state.rosterVersion;
     modalStudents.hidden = false;
+    editRosterDraft();
     document.body.style.overflow = 'hidden';
   });
 }
 
 function closeStudentsModal() {
-  if (modalStudents) modalStudents.hidden = true;
+  modalStudents.hidden = true;
+  rosterDraft = null;
   document.body.style.overflow = '';
+  btnManageStudents.focus();
 }
 
 if (btnCloseStudents) btnCloseStudents.addEventListener('click', closeStudentsModal);
-if (btnCancelStudents) btnCancelStudents.addEventListener('click', closeStudentsModal);
+btnCancelStudents.addEventListener('click', () => {
+  if (rosterDraft) editRosterDraft();
+  else closeStudentsModal();
+});
 
-if (btnSaveStudents) {
-  btnSaveStudents.addEventListener('click', async () => {
-    btnSaveStudents.disabled = true;
-    btnSaveStudents.textContent = 'Guardando...';
-    try {
-      const text = studentsTextarea.value;
+btnSaveStudents.addEventListener('click', async () => {
+  const saving = Boolean(rosterDraft);
+  btnSaveStudents.disabled = btnCancelStudents.disabled = btnCloseStudents.disabled = true;
+  studentsTextarea.readOnly = true;
+  studentsErrors.hidden = true;
+  studentsSaveStatus.textContent = saving ? 'Guardando…' : 'Revisando…';
+  try {
+    if (!saving) {
+      const draft = { students_text: studentsTextarea.value, version: editorVersion };
+      const preview = await sendJSON('/api/students/preview', draft);
       studentsSaveStatus.textContent = '';
-      const res = await request('/api/students', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ students_text: text, version: state.rosterVersion }),
-      });
-      state.students = res.students || [];
-      state.rosterVersion = res.version;
-      if (studentCountBadge) {
-        studentCountBadge.textContent = `${state.students.length} alumnos`;
-      }
-      closeStudentsModal();
-      renderDashboard();
-      message('#roster-status', `Padrón actualizado: ${state.students.length} alumnos registrados.`);
-    } catch (err) {
-      studentsSaveStatus.textContent = err.message;
-    } finally {
-      btnSaveStudents.disabled = false;
-      btnSaveStudents.textContent = 'Guardar padrón';
+      showRosterPreview(preview, draft);
+      return;
     }
-  });
-}
+    const res = await sendJSON('/api/students', rosterDraft);
+    state.students = res.students;
+    state.rosterVersion = res.version;
+    if (studentCountBadge) studentCountBadge.textContent = `${state.students.length} alumnos`;
+    closeStudentsModal();
+    renderDashboard();
+    message('#roster-status', `Padrón actualizado. ${state.students.length} alumnos activos.`);
+  } catch (err) {
+    studentsSaveStatus.textContent = err.message;
+  } finally {
+    studentsTextarea.readOnly = false;
+    btnSaveStudents.disabled = btnCancelStudents.disabled = btnCloseStudents.disabled = false;
+    if (rosterDraft && !modalStudents.hidden) btnCancelStudents.focus();
+  }
+});
 
 /* ==================== CLAVE OFICIAL DE RESPUESTAS (140 PREGUNTAS) ==================== */
 const modalAnswerKey = $('#modal-answer-key');

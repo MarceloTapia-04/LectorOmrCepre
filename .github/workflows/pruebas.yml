@@ -1,0 +1,47 @@
+name: Pruebas de LectorOMR
+
+on:
+  push:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Preparar MySQL 8 y dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mysql-server-core-8.0 mysql-client-core-8.0 libgl1
+          mysqld --version
+          mysql --version
+          mysqldump --version
+          python -m pip install -r requirements-dev.txt
+          python -m playwright install --with-deps chromium
+      - name: Verificar JavaScript
+        run: |
+          for file in app/static/*.js; do node --check "$file"; done
+      - name: Probar lectura, padrón, Excel, permisos y recuperación
+        run: python -m pytest -q tests/test_*.py tests/browser_roster.py --junitxml=resultados.xml
+      - name: Conservar informe de pruebas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pruebas-lectoromr
+          path: resultados.xml
+          if-no-files-found: warn

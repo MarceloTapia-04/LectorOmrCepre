@@ -435,12 +435,19 @@
         </div>
 
         <div class="modal-body">
-          <div class="students-editor-wrap">
+          <div class="students-editor-wrap" id="students-editor">
             <label for="students-textarea" class="eyebrow" style="margin-bottom:6px;">DNI / Apellidos y nombres / Carrera</label>
             <textarea id="students-textarea" class="students-textarea" rows="14"
               placeholder="01234567;PÉREZ, ANA;Agronomía&#10;01234568;ROJAS, MARCO;Ingeniería Civil"></textarea>
             <details><summary>Consultar carreras y tipos de examen</summary><ul id="career-directory"></ul></details>
             <p>Al guardar, los alumnos omitidos quedarán inactivos.</p>
+            <ul id="students-errors" role="alert" hidden></ul>
+          </div>
+          <div id="students-preview" hidden>
+            <h3>Vista previa del padrón</h3>
+            <p id="students-summary"></p>
+            <p id="students-warning" hidden></p>
+            <div class="admin-table" id="students-changes"></div>
           </div>
         </div>
 
@@ -450,7 +457,7 @@
           </div>
           <div class="modal-actions">
             <button id="modal-students-cancel" type="button" class="secondary">Cerrar</button>
-            <button id="modal-students-save" type="button" class="primary">Guardar padrón</button>
+            <button id="modal-students-save" type="button" class="primary">Revisar cambios</button>
           </div>
         </div>
       </div>
