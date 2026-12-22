@@ -1,13 +1,36 @@
 """Medición opcional del flujo HTTP completo en MySQL temporal."""
 
+from contextlib import contextmanager
 from pathlib import Path
 from time import perf_counter
 
 import pymupdf
 import pytest
+from fastapi import HTTPException
 from test_workflow import TEACHER
 
+from app import auth
 
+
+@pytest.fixture
+def database_diagnostics(monkeypatch):
+    """Conserva el diagnóstico del servidor temporal si la API devuelve un error de base de datos."""
+    database = auth.database
+
+    @contextmanager
+    def diagnostic_connection():
+        try:
+            with database() as connection:
+                yield connection
+        except HTTPException as error:
+            if error.status_code == 503 and error.__cause__ is not None:
+                raise RuntimeError("Fallo de MySQL en la prueba de carga") from error.__cause__
+            raise
+
+    monkeypatch.setattr(auth, "database", diagnostic_connection)
+
+
+@pytest.mark.usefixtures("database_diagnostics")
 @pytest.mark.parametrize("size", [100, 500, 2000])
 def test_batch_performance(setup, mysql_server, size):
     client, user = setup
@@ -41,14 +64,20 @@ def test_batch_performance(setup, mysql_server, size):
     print(f"{size} hojas, lectura {reading:.2f} s", flush=True)
     assert len(batch["sheets"]) == size
     start = perf_counter()
-    for sheet, student in zip(batch["sheets"], students, strict=True):
+    for index, (sheet, student) in enumerate(zip(batch["sheets"], students, strict=True), 1):
         path = "/api/sheets/" + sheet["id"]
-        assert client.get(path).json()["score"] == 99.7
-        assert client.post(path + "/student", json=dict(student_id=student, revision=1)).is_success
+        read = client.get(path)
+        assert read.is_success and read.json()["score"] == 99.7, (index, read.status_code)
+        link = client.post(path + "/student", json=dict(student_id=student, revision=1))
+        assert link.is_success, (index, link.status_code)
         result = client.post(path + "/approve", json=dict(confirmed=True, revision=2))
-        assert result.is_success and result.json()["score"] == 99.7
+        assert result.is_success and result.json()["score"] == 99.7, (index, result.status_code)
+        if index % 100 == 0:
+            print(f"{index}/{size} aprobadas", flush=True)
     review = perf_counter() - start
-    report = client.get("/api/batches/" + batch["id"] + "/results").json()
+    response = client.get("/api/batches/" + batch["id"] + "/results")
+    assert response.is_success, response.status_code
+    report = response.json()
     assert report["total"] == size
     assert all(row["score"] == 99.7 for row in report["results"])
     print(f"{size} hojas, revisión automática {review:.2f} s, {size} notas verificadas", flush=True)

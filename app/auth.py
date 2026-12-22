@@ -5,6 +5,7 @@ import secrets
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from queue import Empty, Full, LifoQueue
 from threading import Lock
 
 import pymysql
@@ -16,6 +17,7 @@ COOKIE = "omr_session"
 TTL = 8 * 3600
 sessions: dict[str, tuple[int, float]] = {}
 session_lock = Lock()
+_idle_connections = LifoQueue(maxsize=8)
 
 
 class Credentials(BaseModel):
@@ -23,22 +25,51 @@ class Credentials(BaseModel):
     password: SecretStr = Field(min_length=1, max_length=256)
 
 
+def _acquire_connection():
+    # Una conexión prestada queda fuera de la cola hasta terminar la petición.
+    while True:
+        try:
+            connection = _idle_connections.get_nowait()
+        except Empty:
+            break
+        try:
+            connection.ping(reconnect=False)
+            return connection
+        except (OSError, pymysql.MySQLError):
+            if connection.open:
+                connection.close()
+
+    password = os.getenv("OMR_DB_PASSWORD")
+    if not password:
+        directory = Path(os.getenv("LOCALAPPDATA", Path.home())) / "LectorOMR"
+        password = (directory / "mysql.password").read_text(encoding="utf-8").strip()
+    return pymysql.connect(
+        host="127.0.0.1", user=os.getenv("OMR_DB_USER", "lectoromr_app"),
+        password=password, database="LectorOMRDemo", charset="utf8mb4",
+        cursorclass=pymysql.cursors.DictCursor, connect_timeout=4, read_timeout=30, binary_prefix=True,
+        init_command="SET time_zone = '+00:00'",
+    )
+
+
 @contextmanager
 def database():
+    connection = None
     try:
-        password = os.getenv("OMR_DB_PASSWORD")
-        if not password:
-            directory = Path(os.getenv("LOCALAPPDATA", Path.home())) / "LectorOMR"
-            password = (directory / "mysql.password").read_text(encoding="utf-8").strip()
-        with pymysql.connect(
-            host="127.0.0.1", user=os.getenv("OMR_DB_USER", "lectoromr_app"),
-            password=password, database="LectorOMRDemo", charset="utf8mb4",
-            cursorclass=pymysql.cursors.DictCursor, connect_timeout=4, read_timeout=30, binary_prefix=True,
-            init_command="SET time_zone = '+00:00'",
-        ) as connection:
-            yield connection
+        connection = _acquire_connection()
+        yield connection
+        # Las escrituras válidas ya hicieron commit. Descartar cambios pendientes
+        # y finalizar también las transacciones de solo lectura antes de reutilizar.
+        connection.rollback()
+        try:
+            _idle_connections.put_nowait(connection)
+            connection = None
+        except Full:
+            pass
     except (OSError, pymysql.MySQLError) as exc:
         raise HTTPException(503, "No se pudo consultar MySQL. Revise la conexión de Lector OMR.") from exc
+    finally:
+        if connection is not None and connection.open:
+            connection.close()
 
 
 def lookup_user(*, dni=None, user_id=None):

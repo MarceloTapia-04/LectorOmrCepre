@@ -7,6 +7,7 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from queue import LifoQueue
 
 import pymysql
 import pytest
@@ -89,6 +90,8 @@ def mysql_server(tmp_path_factory):
 
 @pytest.fixture
 def mysql_db(mysql_server, monkeypatch):
+    from app import auth
+
     conn, port, password, _ = mysql_server
     name = "test_" + secrets.token_hex(6)
     with conn.cursor() as cur:
@@ -113,7 +116,11 @@ def mysql_db(mysql_server, monkeypatch):
 
     monkeypatch.setenv("OMR_DB_PASSWORD", password)
     monkeypatch.setattr(pymysql, "connect", isolated)
-    return name
+    pool = LifoQueue(maxsize=8)
+    monkeypatch.setattr(auth, "_idle_connections", pool)
+    yield name
+    while not pool.empty():
+        pool.get_nowait().close()
 
 
 @pytest.fixture

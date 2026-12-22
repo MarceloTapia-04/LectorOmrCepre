@@ -218,7 +218,7 @@ def allowed_students(eid, kind, owner, student_id=None):
 def check_batch(q, batch):
     evaluation(q, batch.evaluation)
     if not q.one(
-        "SELECT AlumnoId AS student FROM AsignacionAlumno WHERE EvaluacionId=? AND DocenteId=? AND CodigoTipo=?",
+        "SELECT 1 FROM AsignacionAlumno WHERE EvaluacionId=? AND DocenteId=? AND CodigoTipo=? LIMIT 1",
         batch.evaluation,
         batch.owner_id,
         batch.exam_type,
