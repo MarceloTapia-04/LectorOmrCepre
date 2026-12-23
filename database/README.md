@@ -1,6 +1,6 @@
 # LectorOMRDemo en MySQL 8
 
-Las versiones de escritorio y de código usan el mismo servidor MySQL local en el puerto 3306. Los datos de negocio y las imágenes de las fichas se guardan en InnoDB. Las sesiones expiran a las ocho horas y se invalidan al reiniciar el servidor.
+Las versiones de escritorio y de código usan el mismo servidor MySQL local. El puerto predeterminado es 3306. Consulte la [configuración y el alta del primer administrador](../documentacion/Instalacion.md). Los datos de negocio y las imágenes de las fichas se guardan en InnoDB. Las sesiones expiran a las ocho horas y se invalidan al reiniciar el servidor.
 
 ## Instalación nueva
 
@@ -49,10 +49,42 @@ SELECT Accion, COUNT(*) AS eventos FROM HistorialHoja GROUP BY Accion;
 
 ## Copia y restauración
 
-Con una cuenta de respaldo autorizada, guardar el esquema completo, incluidas imágenes y vistas. Proteger el archivo porque contiene información personal y hashes de credenciales.
+**Propuesta pendiente de aprobación de CEPRE.** TI designaría un responsable de copias y un suplente. Hacer una copia diaria al cierre, otra antes de cada actualización y una después de cerrar cada simulacro. Guardar 30 copias diarias y 12 mensuales en almacenamiento cifrado con acceso restringido, con una segunda copia independiente fuera del servidor. Acordar con CEPRE el plazo de conservación y la pérdida máxima tolerable antes de activar la rotación. Ensayar la restauración cada mes y antes de actualizar.
+
+### Crear y comprobar la copia
+
+1. Confirmar servidor, puerto, nombre y espacio disponible. Registrar fecha, versión y conteos. Coordinar una pausa para cotejar el mismo estado antes y después. Evitar cambios de estructura durante el volcado.
+2. Desde una carpeta protegida fuera del repositorio, usar una cuenta autorizada para leer todas las tablas y vistas. El ejemplo supone una cuenta llamada `respaldo`. El archivo incluye imágenes, datos personales y contraseñas procesadas. No enviarlo por correo ni subirlo a GitHub.
 
 ```powershell
-mysqldump -u root -p --single-transaction --hex-blob --no-tablespaces --set-gtid-purged=OFF --result-file=RespaldoOMR.sql LectorOMRDemo
+$archivo = "OMR-$(Get-Date -Format yyyyMMdd-HHmmss).sql"
+mysqldump -h 127.0.0.1 -P 3306 -u respaldo -p --single-transaction --hex-blob --no-tablespaces --set-gtid-purged=OFF --result-file=$archivo LectorOMRDemo
+if ($LASTEXITCODE -ne 0 -or (Get-Item $archivo).Length -eq 0) { throw "Volcado fallido" }
+Get-FileHash -Algorithm SHA256 -LiteralPath $archivo
 ```
 
-Restaurar primero en un servidor aislado. Recrear la cuenta de servicio y verificar sus permisos. Comprobar los totales, una imagen original y otra corregida, las 140 respuestas, la versión de clave y la nota del Excel. El volcado del esquema no incluye las cuentas de acceso de MySQL.
+3. Anotar la huella SHA-256, tamaño, hora y responsable en el registro protegido. Cotejar la huella al copiar y al restaurar. Si falla, conservar el último respaldo verificado y avisar a TI.
+
+### Recuperar sin tocar la instalación activa
+
+1. Preparar **otra instancia aislada** de MySQL 8 con un esquema vacío llamado igual que el original. Algunas vistas incluyen el nombre del esquema. El volcado no incluye usuarios ni permisos del servidor. Revisar las cuentas que figuran como definidoras de vistas y aprovisionarlas con TI.
+2. Conectar Workbench solo a la instancia de ensayo. Comprobar el destino con `SELECT @@hostname, @@port, @@server_uuid;` y contrastarlo con el inventario. Crear allí la base con `CREATE DATABASE LectorOMRDemo CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;`. En **Data Import → Import from Self-Contained File**, seleccionar el archivo y la base vacía, importar estructura y datos y comprobar que el registro termina sin errores. Omitir los scripts iniciales.
+3. Recrear la cuenta local de servicio y aplicar [sus permisos](PermisosFlujoOMR.sql). Comparar en origen y copia los conteos y la misma muestra de hojas. Sustituir el valor de prueba por un identificador existente en la base que se valida. Conservar las salidas en un lugar restringido.
+
+```sql
+USE LectorOMRDemo;
+SHOW FULL TABLES WHERE Table_type = 'VIEW';
+SELECT (SELECT COUNT(*) FROM LoteExamen) AS lotes,
+       (SELECT COUNT(*) FROM HojaRespuesta) AS hojas,
+       (SELECT COUNT(*) FROM ImagenHoja) AS imagenes,
+       (SELECT COUNT(*) FROM ResultadoEvaluacion) AS aprobadas,
+       (SELECT COUNT(*) FROM CuentaDocente) AS docentes;
+SET @hoja = 'identificador-de-prueba';
+SELECT SHA2(ImagenOriginal,256), SHA2(ImagenCorregida,256) FROM ImagenHoja WHERE HojaId=@hoja;
+SELECT * FROM RespuestaHoja WHERE HojaId=@hoja;
+SELECT Revision, Accion, Motivo, DatosRevision FROM HistorialHoja WHERE HojaId=@hoja ORDER BY Revision;
+SELECT VersionClave, Nota FROM ResultadoEvaluacion WHERE HojaId=@hoja;
+```
+
+4. Iniciar una instancia de la aplicación de práctica contra esa copia. Entrar de nuevo, abrir el lote, comparar las dos imágenes, las 140 respuestas por número, los eventos y la clave de la versión usada. Comparar el resultado aprobado con ambos Excel. Las vistas esperadas son CuentaDocente, RespuestaHoja y ResultadoEvaluacion.
+5. Registrar duración, diferencias, responsable y decisión. Si falla un cotejo, detener la recuperación y repetir con una copia válida. Para volver al servicio seguir el [procedimiento de actualización y retorno](../documentacion/Instalacion.md#actualizar-y-volver-atrás). Retirar las copias temporales de acuerdo con la política aprobada.

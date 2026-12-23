@@ -2,6 +2,8 @@
 
 Aplicación web para revisar simulacros del CEPRE-UNU. La ficha contiene 140 preguntas con cinco alternativas. El límite configurado es de 2 000 hojas por lote.
 
+La [carpeta de entrega](documentacion/Entrega.md) reúne manuales, pruebas, instalación, respaldo y formatos para el simulacro y la conformidad.
+
 ## Inicio
 
 Prepara [MySQL 8 y la cuenta de servicio](database/README.md) antes de iniciar la aplicación.
@@ -33,6 +35,8 @@ El código y el ejecutable utilizan la misma base [LectorOMRDemo en MySQL 8](dat
 La revisión aprobada confirma la validación docente. No determina la admisión del estudiante.
 
 ## Revisión del padrón y de las notas
+
+La primera carrera guardada queda fija desde el padrón, incluso antes de asignar un simulacro. **Registrar carrera** solo aparece cuando falta ese dato. Se conserva al reactivar al estudiante. Verifique el padrón de origen antes de confirmar.
 
 En **Estudiantes → Editar padrón** pega la lista completa desde Excel o separa las columnas con punto y coma. Conserva los ceros iniciales del DNI. Los estudiantes omitidos pasarán a inactivos. La vista previa los muestra primero y también identifica las altas, los cambios y las reactivaciones. Si una fila tiene errores, corrígela antes de confirmar. Si otra persona modifica el padrón, vuelve a abrir la lista actualizada.
 
