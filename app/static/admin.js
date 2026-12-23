@@ -62,11 +62,11 @@ const careerForm = $('#career-form');
 $('#cancel-career').onclick = () => careerDialog.close();
 
 function careerButton(student, onSaved) {
-  return button(student.career ? 'Editar carrera' : 'Registrar carrera', async () => {
+  if (student.career) return 'Registrada';
+  return button('Registrar carrera', async () => {
     const catalog = await request('/api/admin/careers');
     const select = careerForm.elements.career;
     select.replaceChildren(new Option('Seleccione una carrera', ''), ...catalog.map(c => new Option(c.name, c.name)));
-    select.value = student.career || '';
     message('#career-student', student.name + (student.dni ? ' · DNI ' + student.dni : ''));
     message('#career-error', '');
     const showArea = () => {

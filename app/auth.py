@@ -45,7 +45,8 @@ def _acquire_connection():
         password = (directory / "mysql.password").read_text(encoding="utf-8").strip()
     return pymysql.connect(
         host="127.0.0.1", user=os.getenv("OMR_DB_USER", "lectoromr_app"),
-        password=password, database="LectorOMRDemo", charset="utf8mb4",
+        port=int(os.getenv("OMR_DB_PORT", "3306")), database=os.getenv("OMR_DB_NAME", "LectorOMRDemo"),
+        password=password, charset="utf8mb4",
         cursorclass=pymysql.cursors.DictCursor, connect_timeout=4, read_timeout=30, binary_prefix=True,
         init_command="SET time_zone = '+00:00'",
     )

@@ -47,6 +47,7 @@ async function request(url, options = {}) {
     error.status = response.status;
     throw error;
   }
+  if (response.status === 204) return null;
   return response.headers.get('content-type')?.includes('application/json') ? response.json() : response;
 }
 
@@ -89,6 +90,7 @@ async function uploadFilesPipeline(fileList) {
       renderBatch();
       if (first) await openSheet(batch.sheets[0].id);
     }
+    if ($('.viewer').inert) return;
     const total = state.batch.sheets.length;
     message('#viewer-status', (total - initialCount) + ' hojas cargadas. Total del lote: ' + total + '.');
   } catch (error) {
@@ -105,7 +107,7 @@ async function uploadFilesPipeline(fileList) {
     $('#files').disabled = false;
     $('#teacher-eval').disabled = false;
     $('#previous-batches').inert = false;
-    teacherType.disabled = false;
+    teacherType.disabled = !teacherEvaluation()?.active;
     updateStartKeyBanner();
   }
 }
@@ -148,7 +150,7 @@ function renderBatch() {
       ${studentInfo}
       ${scoreInfo}
       <span class="sheet-meta">
-        <span>${marked} marcadas · ${blank} vacías · ${multiple + uncertain} doble</span>
+        <span>${marked} marcadas · ${blank} vacías · ${multiple + uncertain} dudosas</span>
         <span class="tag ${sheet.status}">${sheet.status === 'approved' ? 'aprobada' : 'revisar'}</span>
       </span>
     `;
@@ -163,14 +165,14 @@ function escapeHtml(value) { const div = document.createElement('div'); div.text
 function updateExamStats() {
   const sheet = state.current;
   if (!sheet?.answers) return;
-  const { blank, multiple } = sheet.counts;
+  const { blank, multiple, uncertain, marked } = sheet.counts;
   message('#stat-score-count', sheet.score.toFixed(2));
   message('#stat-correct-count', sheet.correct_count);
   message('#stat-incorrect-count', sheet.incorrect_count);
-  message('#stat-marked-count', sheet.answers.length - blank - multiple);
+  message('#stat-marked-count', marked);
   message('#stat-blank-count', blank);
-  message('#stat-multiple-count', multiple);
-  $('.stat-box.stat-multiple').classList.toggle('has-alert', multiple > 0);
+  message('#stat-multiple-count', multiple + uncertain);
+  $('.stat-box.stat-multiple').classList.toggle('has-alert', multiple + uncertain > 0);
 }
 
 function updateApproveButton() {
@@ -202,7 +204,34 @@ function updateApproveButton() {
   }
 }
 
-async function openSheet(id) {
+// Mantiene la imagen y las acciones vinculadas a la misma hoja mientras responde el servidor.
+async function withSheetLocked(task) {
+  const workspace = $('#workspace');
+  if (workspace.inert) return;
+  const focused = document.activeElement;
+  workspace.inert = true;
+  workspace.setAttribute('aria-busy', 'true');
+  try {
+    return await task();
+  } finally {
+    workspace.inert = false;
+    workspace.removeAttribute('aria-busy');
+    if (focused?.isConnected && focused.matches('button:enabled')) focused.focus({preventScroll:true});
+  }
+}
+
+function openSheet(id) {
+  return withSheetLocked(() => loadSheet(id)).catch(error => {
+    message('#viewer-status', error.message + ' Vuelva a seleccionar la hoja.');
+  });
+}
+
+async function loadSheet(id) {
+  closeStudentDropdown();
+  $('#approve').disabled = true;
+  $('#sheet-history').disabled = true;
+  $('.viewer').inert = true;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
   message('#viewer-status', 'Cargando hoja...');
   const loaded = await request(`/api/sheets/${id}`);
   if (loaded.batch_id !== state.batch.id) {
@@ -210,7 +239,18 @@ async function openSheet(id) {
     location.reload();
     return;
   }
+  const image = new Image();
+  image.src = loaded.image_url;
+  try {
+    await image.decode();
+  } catch {
+    throw new Error('No se pudo cargar la imagen.');
+  }
   state.current = loaded;
+  state.image = image;
+  $('#source-image').href = loaded.source_image_url;
+  $('#sheet-history').disabled = false;
+  $('.viewer').inert = false;
   Object.assign(state.batch.sheets.find(s => s.id === id), state.current);
   const position = state.batch.sheets.findIndex((sheet) => sheet.id === id) + 1;
   $('#sheet-index').textContent = `Hoja ${position} de ${state.batch.sheets.length}`;
@@ -220,9 +260,8 @@ async function openSheet(id) {
   updateApproveButton();
   updateExamStats();
   syncStudentCombobox();
-  state.image = new Image();
-  state.image.onload = () => { draw(); message('#viewer-status', 'Revise las marcas antes de aprobar.'); };
-  state.image.src = `${state.current.image_url}?v=${Date.now()}`;
+  draw();
+  message('#viewer-status', 'Revise las marcas antes de aprobar.');
   renderBatch();
 }
 
@@ -267,7 +306,7 @@ function draw() {
 }
 
 $('#threshold').addEventListener('input', () => { $('#threshold-value').textContent = $('#threshold').value; });
-$('#reread').addEventListener('click', async () => {
+$('#reread').addEventListener('click', () => withSheetLocked(async () => {
   try {
     if (!confirm('La relectura sustituirá todas las correcciones manuales de esta hoja. ¿Continuar?')) return;
     message('#viewer-status', 'Leyendo la hoja con el umbral seleccionado...');
@@ -279,9 +318,9 @@ $('#reread').addEventListener('click', async () => {
     draw(); renderBatch();
     message('#viewer-status', 'Lectura actualizada. Revise las detecciones antes de aprobar.');
   } catch (error) { message('#viewer-status', error.message); }
-});
+}));
 $('#grid').addEventListener('click', () => { state.grid = !state.grid; $('#grid').textContent = state.grid ? 'Ocultar cuadrícula' : 'Mostrar cuadrícula'; draw(); });
-$('#approve').addEventListener('click', async () => {
+$('#approve').addEventListener('click', () => withSheetLocked(async () => {
   const isAssigned = Boolean((state.current?.student || state.current?.student_name || state.current?.student_code || '').trim());
   if (!isAssigned) {
     alert('No se puede aprobar el examen: Debe asignar un estudiante a esta hoja primero.');
@@ -296,7 +335,7 @@ $('#approve').addEventListener('click', async () => {
     const issues = state.current.answers.filter(a => ['multiple','uncertain'].includes(a.state));
     const warnings = [];
     if (!state.current.grid_calibration) warnings.push('No se detectó la cuadrícula. Compruebe la alineación.');
-    if (issues.length) warnings.push('Preguntas con marcas múltiples o inciertas: ' + issues.map(a => a.question).join(', ') + '. Se califican como errores.');
+    if (issues.length) warnings.push('Preguntas con marcas múltiples o inciertas: ' + issues.map(a => a.question).join(', ') + '. Solo se descuentan las que tienen clave.');
     if (warnings.length && !confirm(warnings.join(' ') + ' ¿Revisó la imagen y confirma la calificación?')) return;
     state.current = await sendJSON('/api/sheets/' + state.current.id + '/approve', {revision: state.current.revision, confirmed: !!warnings.length});
     const target = state.batch.sheets.find((sheet) => sheet.id === state.current.id);
@@ -305,7 +344,7 @@ $('#approve').addEventListener('click', async () => {
     updateApproveButton();
     message('#viewer-status', 'Hoja aprobada. Puede continuar con la siguiente.');
   } catch (error) { message('#viewer-status', error.message); }
-});
+}));
 const batchExports = [
   [$('#export'), 'export.xlsx'],
   [$('#export-detailed'), 'export-detailed.xlsx'],
@@ -349,11 +388,14 @@ function openCorrectionModal() {
   $('#modal-subtitle').textContent = `${state.current.source_name}${state.current.page_number ? ` · Página ${state.current.page_number}` : ''}`;
   renderModalQuestions();
   modal.hidden = false;
+  $('#modal-close').focus();
   document.body.style.overflow = 'hidden';
 }
 
 function closeCorrectionModal() {
+  if ($('#modal-submit').disabled) return;
   modal.hidden = true;
+  $('#btn-manual-correct').focus();
   document.body.style.overflow = '';
 }
 
@@ -569,6 +611,7 @@ $('#modal-submit').addEventListener('click', async () => {
     const target = state.batch.sheets.find((item) => item.id === updatedSheet.id);
     if (target) Object.assign(target, updatedSheet);
 
+    submitBtn.disabled = false;
     closeCorrectionModal();
     updateExamStats();
     draw();
@@ -668,6 +711,7 @@ function getAssignedToOtherInfo(student) {
 
 function renderStudentDropdownOptions() {
   if (!studentOptionsList) return;
+  studentInput.removeAttribute('aria-activedescendant');
   studentOptionsList.innerHTML = '';
   state.highlightedStudentIndex = -1;
 
@@ -688,6 +732,8 @@ function renderStudentDropdownOptions() {
     item.className = 'student-option-item';
     item.setAttribute('role', 'option');
     item.dataset.index = index;
+    item.id = 'student-option-' + index;
+    item.addEventListener('mousedown', event => event.preventDefault());
 
     const isSelected = state.current?.student_id === student.id;
     if (isSelected) {
@@ -701,7 +747,7 @@ function renderStudentDropdownOptions() {
     }
 
     item.innerHTML = `
-      ${student.code ? `<span class="student-code-badge">${escapeHtml(student.code)}</span>` : ''}
+      ${student.code && !student.dni ? `<span class="student-code-badge">${escapeHtml(student.code)}</span>` : ''}
       ${student.dni ? `<span class="student-code-badge">DNI ${escapeHtml(student.dni)}</span>` : ''}
       <span class="student-name-text">${escapeHtml(student.name || student.label)}</span>
       ${assignedOther ? `<span class="student-assigned-badge" title="Ya asignado en Hoja ${assignedOther.sheetIndex}">🔒 Hoja ${assignedOther.sheetIndex}</span>` : ''}
@@ -729,6 +775,7 @@ function highlightStudentIndex(index) {
   items.forEach((it) => it.classList.remove('highlighted'));
   if (index >= 0 && index < items.length) {
     state.highlightedStudentIndex = index;
+    studentInput.setAttribute('aria-activedescendant', items[index].id);
     items[index].classList.add('highlighted');
     items[index].scrollIntoView({ block: 'nearest' });
   } else {
@@ -747,6 +794,7 @@ function closeStudentDropdown() {
   if (!studentDropdown || !studentInput) return;
   studentDropdown.hidden = true;
   studentInput.setAttribute('aria-expanded', 'false');
+  studentInput.removeAttribute('aria-activedescendant');
   state.highlightedStudentIndex = -1;
 }
 
@@ -756,7 +804,12 @@ async function selectStudent(student) {
   closeStudentDropdown();
 }
 
-async function assignStudentToCurrentSheet(label, studentId = null) {
+function assignStudentToCurrentSheet(label, studentId = null) {
+  closeStudentDropdown();
+  return withSheetLocked(() => saveStudentLink(label, studentId));
+}
+
+async function saveStudentLink(label, studentId) {
   if (!state.current) return;
   try {
     message('#viewer-status', 'Asignando estudiante al examen...');
@@ -799,7 +852,6 @@ if (studentInput) {
 
   studentInput.addEventListener('input', () => {
     openStudentDropdown();
-    filterStudents(studentInput.value);
   });
 
   studentInput.addEventListener('keydown', async (e) => {
@@ -832,28 +884,30 @@ if (studentInput) {
         selectStudent(student);
       } else {
         const val = studentInput.value.trim();
-        await assignStudentToCurrentSheet(val);
+        if (val) await assignStudentToCurrentSheet(val);
+        else syncStudentCombobox();
         closeStudentDropdown();
       }
     } else if (e.key === 'Escape') {
       closeStudentDropdown();
+      syncStudentCombobox();
     }
   });
 
-  studentInput.addEventListener('blur', (e) => {
-    setTimeout(() => {
-      if (!studentDropdown.contains(document.activeElement) && document.activeElement !== studentToggleBtn) {
-        closeStudentDropdown();
-        const typed = studentInput.value.trim();
-        if (state.current && typed !== (state.current.student || '')) {
-          assignStudentToCurrentSheet(typed);
-        }
-      }
-    }, 200);
+  studentInput.addEventListener('blur', event => {
+    if (event.relatedTarget === studentToggleBtn) return;
+    closeStudentDropdown();
+    syncStudentCombobox();
   });
 }
 
 if (studentToggleBtn) {
+  studentToggleBtn.addEventListener('blur', event => {
+    if (event.relatedTarget !== studentInput) {
+      closeStudentDropdown();
+      syncStudentCombobox();
+    }
+  });
   studentToggleBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     if (studentDropdown.hidden) {
@@ -880,6 +934,25 @@ document.addEventListener('click', (e) => {
   const container = $('#student-combobox-wrap');
   if (container && !container.contains(e.target) && studentDropdown && !studentDropdown.hidden) {
     closeStudentDropdown();
+  }
+});
+
+// Mantener la navegación con Tab dentro del diálogo que está abierto.
+document.addEventListener('keydown', event => {
+  const dialog = document.querySelector('.modal-backdrop:not([hidden])');
+  if (!dialog) return;
+  if (event.key === 'Escape' && dialog === modalStudents && !btnCloseStudents.disabled) {
+    closeStudentsModal();
+    return;
+  }
+  if (event.key !== 'Tab') return;
+  const controls = [...dialog.querySelectorAll('button:enabled, input:enabled, select:enabled, textarea:enabled, summary')]
+    .filter(control => control.getClientRects().length);
+  const first = controls[0], last = controls.at(-1);
+  if (!first) return;
+  if (!dialog.contains(document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
   }
 });
 
@@ -1085,7 +1158,7 @@ function updateStartKeyBanner() {
   const version = evaluation?.keys[teacherType.value];
   const ready = !!(evaluation?.active && version);
   startKeyBanner.classList.toggle('has-key', ready);
-  startKeyStatusText.textContent = ready ? 'Clave publicada · versión ' + version : !teacherType.value ? 'Sin tipos disponibles. Consulte sus asignaciones con el administrador.' :
+  startKeyStatusText.textContent = evaluation && !evaluation.active ? 'Evaluación cerrada. Puede consultar los lotes guardados.' : ready ? 'Clave publicada · versión ' + version : !teacherType.value ? 'Sin tipos disponibles. Consulte sus asignaciones con el administrador.' :
     'Clave pendiente de publicación.';
   $('#upload').disabled = !ready || !$('#files').files.length || teacherType.disabled;
 }
@@ -1209,12 +1282,14 @@ function openAnswerKeyModal() {
   message('#modal-key-title', exam.code + ' · ' + examName.value);
   renderKeyModalGrid();
   if (keyPasteBox) keyPasteBox.hidden = true;
-  if (modalAnswerKey) modalAnswerKey.hidden = false;
+  modalAnswerKey.hidden = false;
+  btnCloseAnswerKey.focus();
   document.body.style.overflow = 'hidden';
 }
 
 function closeAnswerKeyModal() {
-  if (modalAnswerKey) modalAnswerKey.hidden = true;
+  modalAnswerKey.hidden = true;
+  btnOpenAnswerKey.focus();
   document.body.style.overflow = '';
 }
 

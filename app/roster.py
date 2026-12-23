@@ -108,15 +108,23 @@ def get_roster():
         return snapshot(cursor.fetchall())
 
 
+def check_registered_career(current, requested, *, row=None):
+    if current and current != requested:
+        prefix = f"Fila {row}. " if row is not None else ""
+        raise HTTPException(409, f"{prefix}La carrera de inscripción ({current}) no se puede cambiar ni borrar.")
+
+
 def set_career(student_id: int, career: str):
     with database() as db, db.cursor() as cursor:
         cursor.execute("SELECT Nombre FROM CarreraAdmision WHERE Nombre=%s", (career.strip(),))
         item = cursor.fetchone()
         if not item:
             raise HTTPException(400, "Seleccione una carrera del catálogo UNU.")
-        cursor.execute("SELECT AlumnoId FROM Alumno WHERE AlumnoId=%s AND Activo=1 FOR UPDATE", (student_id,))
-        if not cursor.fetchone():
+        cursor.execute("SELECT Carrera FROM Alumno WHERE AlumnoId=%s AND Activo=1 FOR UPDATE", (student_id,))
+        student = cursor.fetchone()
+        if not student:
             raise HTTPException(404, "El estudiante ya no está activo.")
+        check_registered_career(student["Carrera"], item["Nombre"])
         cursor.execute("UPDATE Alumno SET Carrera=%s WHERE AlumnoId=%s", (item["Nombre"], student_id))
         db.commit()
 
@@ -161,6 +169,10 @@ def plan_roster(cursor, request, *, saving):
             student_id = previous["AlumnoId"] if previous else None
             if (by_code and by_dni and by_code != by_dni) or student_id in used:
                 raise HTTPException(409, f"Fila {number}. El código y el DNI corresponden a registros distintos.")
+            if previous and previous["Dni"]:
+                if dni and dni != previous["Dni"]:
+                    raise HTTPException(409, f"Fila {number}. El DNI no coincide con el registro del padrón.")
+                dni = previous["Dni"]
             if not dni and not previous:
                 raise HTTPException(400, f"Fila {number}. Indique un DNI de ocho dígitos.")
             career = previous["Carrera"] if previous else None
@@ -171,6 +183,7 @@ def plan_roster(cursor, request, *, saving):
                     raise HTTPException(400, f"Fila {number}. La carrera «{supplied}» no figura en el catálogo UNU.")
             change = RosterChange("add", number, student_id, dni or code, dni or None, name, career)
             if previous:
+                check_registered_career(previous["Carrera"], career, row=number)
                 used.add(student_id)
                 old = (previous["Codigo"], previous["Dni"], previous["NombreCompleto"], previous["Carrera"])
                 if previous["Activo"] and old == change.values():

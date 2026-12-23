@@ -896,3 +896,21 @@ button,select { font:inherit; } button { border:0; border-radius:7px; background
   font-variant-numeric: tabular-nums;
 }
 
+#source-image { color:var(--blue); font-weight:700; padding:9px 6px; }
+.dropzone:focus-within { outline:3px solid var(--blue); outline-offset:3px; }
+#sheet-title, #active-type { overflow-wrap:anywhere; }
+#reading-help { font-size:13px; color:#395370; }
+.viewer .hint .orange { color:#c22b10; }
+.viewer .hint .green { color:var(--green); font-weight:800; }
+@media (max-width:650px) {
+  .sheet-student-bar, .results-header, .results-header-actions { flex-wrap:wrap; gap:8px; }
+  .student-combobox-container, .student-bar-main, .student-combo-input { min-width:0; width:100%; }
+  .student-combobox-container, .student-bar-main { flex-basis:100%; }
+  .threshold { grid-template-columns:minmax(0,1fr); }
+  .threshold button { grid-area:auto; }
+  .exam-stats-bar { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .exam-stats-bar .stat-box { min-width:0; padding:6px 2px; }
+  .modal-actions { flex-wrap:wrap; }
+  .start { padding:18px; margin-top:20px; }
+  #previous-batches > button { overflow-wrap:anywhere; }
+}

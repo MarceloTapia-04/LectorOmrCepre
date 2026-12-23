@@ -11,7 +11,6 @@ from hashlib import sha256
 from pathlib import Path
 
 import httpx
-import pymysql
 import uvicorn
 from conftest import mysql_tool
 from test_workflow import configure
@@ -20,15 +19,8 @@ from app import auth
 
 
 def serve_test_app(sock, port, password, database, stop):
-    # El proceso nuevo no hereda los cambios de conexión de pytest.
-    connect = pymysql.connect
-
-    def isolated(**kw):
-        kw.update(host="127.0.0.1", port=port, user="lectoromr_app", password=password, database=database)
-        return connect(**kw)
-
-    pymysql.connect = isolated
-    os.environ["OMR_DB_PASSWORD"] = password
+    os.environ.update(OMR_DB_PORT=str(port), OMR_DB_NAME=database,
+                      OMR_DB_USER="lectoromr_app", OMR_DB_PASSWORD=password)
     server = uvicorn.Server(uvicorn.Config("app.main:app", log_level="error"))
 
     def shutdown():
@@ -116,6 +108,9 @@ def test_restart_and_restore(setup, mysql_server, mysql_db):
         path = "/api/sheets/" + sid
         assert teacher.post(path + "/student", json=dict(student_id=1, revision=1)).is_success
         assert teacher.post(path + "/approve", json=dict(confirmed=True, revision=2)).is_success
+        expected_answers = teacher.get(path).json()["answers"]
+        expected_history = teacher.get("/api/history/" + sid).json()
+        assert len(expected_answers) == 140 and len(expected_history) == 3
     with mysql_server[0].cursor() as cur:
         cur.execute(
             "SELECT SHA2(ImagenOriginal,256), SHA2(ImagenCorregida,256) FROM ImagenHoja WHERE HojaId=%s",
@@ -127,10 +122,20 @@ def test_restart_and_restore(setup, mysql_server, mysql_db):
         with live_app(mysql_server, database) as teacher:
             assert teacher.get(path).status_code == 401
             assert teacher.post("/api/login", json=credentials).is_success
-            recovered = teacher.get("/api/batches/" + batch["id"]).json()["sheets"]
+            saved = teacher.get("/api/batches/" + batch["id"]).json()
+            assert saved["version"] == batch["version"] == 1
+            assert saved["key"] == batch["key"]
+            recovered = saved["sheets"]
             assert len(recovered) == 1 and recovered[0]["id"] == sid
             assert recovered[0]["status"] == "approved" and recovered[0]["score"] == 99.7
-            assert len(teacher.get("/api/history/" + sid).json()) == 3
+            assert teacher.get(path).json()["answers"] == expected_answers
+            assert teacher.get("/api/history/" + sid).json() == expected_history
+            with mysql_server[0].cursor() as cur:
+                cur.execute(f"SELECT COUNT(*) FROM {database}.RespuestaHoja WHERE HojaId=%s", (sid,))
+                assert cur.fetchone()[0] == 140
+                cur.execute(f"SELECT Nota,VersionClave FROM {database}.ResultadoEvaluacion WHERE HojaId=%s", (sid,))
+                score, version = cur.fetchone()
+                assert float(score) == 99.7 and version == 1
             for suffix, expected in zip(("/source-image", "/image"), hashes, strict=True):
                 image = teacher.get(path + suffix)
                 assert image.is_success and sha256(image.content).hexdigest() == expected

@@ -266,13 +266,14 @@
               <span class="stat-count" id="stat-blank-count">0</span>
               <span class="stat-label">Vacías</span>
             </div>
-            <div class="stat-box stat-multiple" title="Respuestas con doble marca">
+            <div class="stat-box stat-multiple" title="Marcas múltiples o inciertas">
               <span class="stat-count" id="stat-multiple-count">0</span>
-              <span class="stat-label">Doble marca</span>
+              <span class="stat-label">Dudosas</span>
             </div>
           </div>
 
           <div class="actions">
+            <a id="source-image" target="_blank" rel="noopener">Ver original ↗</a>
             <button id="grid" class="secondary">Ocultar cuadrícula</button>
             <button id="btn-manual-correct" class="secondary">✏️ Corregir manualmente</button>
             <button id="approve">Aprobar hoja</button>
@@ -286,14 +287,14 @@
               <span class="student-icon" aria-hidden="true">🎓</span>
               <label for="student-combo-input" class="student-label">
                 <strong>Estudiante del examen</strong>
-                <span class="student-subtext">Código + Nombre</span>
+                <span class="student-subtext">Elija por DNI o nombre</span>
               </label>
             </div>
 
             <div class="student-combobox-container" id="student-combobox-wrap">
               <div class="student-input-group">
                 <input type="text" id="student-combo-input" class="student-combo-input"
-                  placeholder="Escriba o elija código o nombre (ej. 70123451 - AGUILAR...)" autocomplete="off"
+                  placeholder="Buscar por DNI o nombre" autocomplete="off" role="combobox" aria-controls="student-options-list"
                   spellcheck="false" aria-autocomplete="list" aria-expanded="false">
                 <button type="button" id="student-combo-clear" class="student-btn-icon"
                   title="Quitar asignación de esta hoja" aria-label="Quitar estudiante" hidden>&times;</button>
@@ -329,11 +330,11 @@
 
         <div class="threshold"><label for="threshold">Oscuridad mínima de marca <strong
               id="threshold-value">180</strong></label><input id="threshold" type="range" min="45" max="220"
-            value="180"><button id="reread" class="secondary">Releer hoja</button></div>
+            value="180" aria-describedby="reading-help"><button id="reread" class="secondary">Releer hoja</button></div>
+        <p class="hint" id="reading-help">Si una marca tenue aparece en blanco, abra «Ver original» y compare la pregunta. Reduzca un poco la oscuridad mínima y pulse «Releer hoja». Revise si aparecen marcas falsas. La relectura sustituye las correcciones manuales.</p>
         <p id="viewer-status" class="status" aria-live="polite"></p>
         <div class="canvas-wrap"><canvas id="canvas" width="1280" height="920"></canvas></div>
-        <p class="hint"><span class="blue">Azul</span> marcada · <span class="orange">Naranja</span> doble marca · <span
-            class="gray">Gris</span> vacía · <span class="green">Verde</span> corrección manual</p>
+        <p class="hint"><span class="blue">Azul</span> marcada · <span class="orange">Rojo</span> múltiple o incierta · Sin círculo, vacía · <span class="green">Verde</span> corrección manual</p>
 
         <!-- Tabla de Resultados de Exámenes Aprobados -->
         <div id="results-panel" class="results-panel" hidden>
@@ -415,6 +416,7 @@
         <p id="career-student"></p>
         <label>Carrera elegida al inscribirse<select name="career" required></select></label>
         <p id="career-area" aria-live="polite"></p>
+        <p>Verifique la inscripción en CEPRE. Una vez guardada, la carrera no se podrá cambiar.</p>
         <p id="career-error" role="alert"></p>
         <div class="modal-actions">
           <button id="cancel-career" type="button" class="secondary">Cancelar</button>
@@ -429,7 +431,7 @@
           <div>
             <span class="eyebrow">Padrón de estudiantes</span>
             <h2 id="modal-students-title">Gestionar lista de alumnos</h2>
-            <p class="modal-subtitle">Pegue el DNI de ocho dígitos, el nombre y la carrera desde Excel o separe los campos con punto y coma.</p>
+            <p class="modal-subtitle">Pegue el padrón completo desde Excel o separe DNI, nombre y carrera con punto y coma. Las carreras guardadas son definitivas.</p>
           </div>
           <button id="modal-students-close" class="icon-button" type="button" aria-label="Cerrar modal">&times;</button>
         </div>

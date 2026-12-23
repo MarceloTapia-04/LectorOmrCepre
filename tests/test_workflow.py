@@ -86,6 +86,11 @@ def test_review(setup):
         assert c.get(url).status_code == 404
     user.update(ADMIN)
     a = "/api/admin/evaluations/" + eid
+    assert c.patch("/api/admin/students/1/career", json={"career": "Derecho"}).status_code == 409
+    assert c.post("/api/students", json={"students_text": "80000001;Uno;Derecho"}).status_code == 409
+    with workflow.transaction() as q:
+        assignment = q.one("SELECT Carrera,CodigoTipo FROM AsignacionAlumno WHERE EvaluacionId=? AND AlumnoId=1", eid)
+        assert assignment == {"Carrera": "Agronomía", "CodigoTipo": "T01"}
     assert c.post(a + "/keys", json=dict(kind="T01", answers="C" * 140)).json()["version"] == 2
     assert load_workbook(BytesIO(c.get(a + "/results.xlsx").content)).active["H2"].value == 99.7
     user.update(TEACHER)

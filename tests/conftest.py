@@ -108,14 +108,10 @@ def mysql_db(mysql_server, monkeypatch):
         )
         cur.execute("INSERT INTO Alumno(Codigo,Dni,NombreCompleto,Carrera) VALUES "
                     "('80000001','80000001','Uno','Agronomía'),('80000002','80000002','Dos',NULL)")
-    connect = pymysql.connect
-
-    def isolated(**kw):
-        kw.update(host="127.0.0.1", port=port, user="lectoromr_app", password=password, database=name)
-        return connect(**kw)
-
+    monkeypatch.setenv("OMR_DB_PORT", str(port))
+    monkeypatch.setenv("OMR_DB_NAME", name)
+    monkeypatch.setenv("OMR_DB_USER", "lectoromr_app")
     monkeypatch.setenv("OMR_DB_PASSWORD", password)
-    monkeypatch.setattr(pymysql, "connect", isolated)
     pool = LifoQueue(maxsize=8)
     monkeypatch.setattr(auth, "_idle_connections", pool)
     yield name

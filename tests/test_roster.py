@@ -49,3 +49,34 @@ def test_multiple_import_errors_are_atomic(setup):
     for path in (url, url + "/preview"):
         assert client.post(path, json={"students_text": "   "}).status_code == 400
     assert client.get(url).json() == before
+
+
+def test_registered_career_is_final(setup):
+    client, user = setup
+    url = "/api/admin/students/2/career"
+    assert client.patch(url, json={"career": "Derecho"}).is_success
+    assert client.patch(url, json={"career": "derecho"}).is_success
+    assert client.patch(url, json={"career": "Enfermería"}).status_code == 409
+    # No se puede liberar el DNI mediante el formato antiguo de código y DNI separados.
+    payload = {"students": [{"code": "80000002", "dni": "80000003", "name": "Dos"}]}
+    assert client.post("/api/students", json=payload).status_code == 409
+    saved = client.post("/api/students", json={"students_text": "80000001;Uno\n80000002;Dos"}).json()
+    assert saved["students"][1]["kind"] == "T05"
+    user.update(id=2, role="Docente")
+    assert client.patch(url, json={"career": "Agronomía"}).status_code == 403
+
+
+def test_career_change_rejects_entire_roster_even_on_reactivation(setup):
+    client, _ = setup
+    url = "/api/students"
+    for active in (True, False):
+        if not active:
+            assert client.post(url, json={"students_text": "80000002;Dos"}).is_success
+        before = client.get(url).json()
+        for value in ("Derecho", ""):
+            payload = {"students_text": f"80000002;Cambio;Derecho\n80000003;Alta\n80000001;Uno;{value}"}
+            preview = client.post(url + "/preview", json=payload).json()
+            assert not preview["changes"]
+            assert "Fila 3" in preview["errors"][0] and "Agronomía" in preview["errors"][0]
+            assert client.post(url, json=payload).status_code == 409
+            assert client.get(url).json() == before
